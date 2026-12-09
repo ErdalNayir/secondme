@@ -1,0 +1,1 @@
+"""Notification (alarm) endpoints."""

@@ -1,0 +1,152 @@
+Metadata-Version: 2.4
+Name: secondme
+Version: 0.1.0
+Summary: SecondMe - your personal AI second brain: knowledge, skills, agents and teams (local-first)
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: fastapi
+Requires-Dist: uvicorn[standard]
+Requires-Dist: pydantic>=2.0
+Requires-Dist: pydantic-settings>=2.0
+Requires-Dist: loguru
+Requires-Dist: sqlalchemy>=2.0
+Requires-Dist: alembic>=1.13.0
+Requires-Dist: httpx>=0.27
+Requires-Dist: python-multipart
+Requires-Dist: mcp>=2.3
+Requires-Dist: corewishlib[ai,ai-openai,auth,crypto,database,fastapi,migrations]>=4.0.0
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
+Requires-Dist: httpx; extra == "dev"
+Requires-Dist: ruff; extra == "dev"
+Provides-Extra: postgres
+Requires-Dist: psycopg[binary]>=3.2; extra == "postgres"
+Provides-Extra: desktop
+Requires-Dist: pywebview>=5.0; extra == "desktop"
+Requires-Dist: pyinstaller>=6.6; extra == "desktop"
+
+# SecondMe
+
+Your brain, in software. A local-first desktop app that remembers every AI tool,
+library, article and note you find, and puts agents to work on them.
+
+Built on **corewishlib** (FastAPI scaffold, CQRS mediator, `corewishlib.ai` agents).
+
+## What it does (demo v0.1)
+
+| Area | What you get |
+|---|---|
+| **Capture** | Paste a URL → page fetched, summarized, auto-tagged, categorized. Notes too. Duplicate URLs detected. |
+| **Bookmark import** | Import Chrome/Edge/Firefox/Safari bookmark exports. Folders become tags. |
+| **Ask brain** | Chat that searches your knowledge, saves URLs you send, **auto-runs matching skills** and can hand work to teams. |
+| **Knowledge map** | Interactive graph: links/notes ↔ tags ↔ skills. |
+| **Habits** | Dashboard: activity by day, top interests, most used, **forgotten gems** (saved, never opened). |
+| **Skills** | Reusable procedures (instructions + trigger keywords + allowed tools). |
+| **Agents** | Role + prompt + skills + tools. |
+| **Teams** | `hierarchical` (supervisor delegates to members as tools), `sequential` (pipeline), `cooperative` (discussion rounds + synthesis). Run history kept. |
+| **Builder** | Describe what you want to create → skills + agents + team designed for it, grounded in what you saved. Review/edit, then create. |
+| **Memory** | Per-project long-term memory (decisions, preferences, facts, todos) with near-duplicate merging, ranked recall and a project briefing. Imports Claude Code's memory files. |
+| **Claude Code & VS Code** | One MCP server (`project_context`, `remember`, `recall`, `search_knowledge`, `save_url`, `run_skill`, `run_team`...). Optional Claude Code hooks load project memory at session start and log prompts as work history. Skills import/export with `~/.claude/skills`. |
+| **Workers** | Agents that build: **Built-in coder** (file tools locked to the project folder, any provider incl. vLLM), **Claude Code** (headless `claude -p`), **CLI tool** (Aider / Codex / Gemini … via a command template). Teams run in a project folder: thinkers plan and review, workers write code; every step lists changed files and the run is saved to the project's memory. |
+| **AI providers** | Several at once: Claude, OpenAI, any OpenAI-compatible server (Ollama, LM Studio, vLLM). Pick a default, a cheap enrichment model, and a model per agent / skill. Offline mode when none. |
+
+A starter kit (3 skills, 3 agents, 3 teams — one per mode) is installed on first run.
+
+## Run
+
+```bash
+# one-time setup (Python 3.10+; 3.12 recommended)
+python -m venv .venv
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
+pip install -e ../corewishlib_python[fastapi,database,migrations,ai,ai-openai]
+pip install -e .[dev,desktop]
+
+secondme                 # native desktop window
+secondme --browser       # same app in your browser
+secondme --headless      # server only → http://127.0.0.1:8765
+uvicorn main:app --reload --port 8765   # development with auto-reload
+```
+
+### Where your data lives
+
+Everything is in one folder, `~/.secondme` (Windows: `C:\Users\<you>\.secondme`); move it with `SECONDME_HOME`.
+
+| Path | What |
+|---|---|
+| `secondme.db` | SQLite: links, notes, memories, skills, agents, teams, activity history, team runs |
+| `settings.json` | Model providers and defaults — **API keys in plain text**, keep this folder private |
+| `logs/` | Rotating app logs |
+| `webview/` | The desktop window's browser cache |
+| `.starter_kit_installed` | Marker so the starter kit is installed only once |
+
+Not stored: chat conversations (in memory until the app closes). Written elsewhere only when you ask:
+worker output in the project folder you choose; `~/.claude.json`, `~/.claude/settings.json`,
+`~/.claude/skills/<name>/` and VS Code's `mcp.json` from the Integrations page (each backed up as `*.secondme-backup`).
+
+## Claude Code & VS Code
+
+Integrations page → **Connect** (Claude Code and/or VS Code), optionally **Install hooks**. Or by hand:
+
+```bash
+claude mcp add --scope user secondme -- "<repo>/.venv/Scripts/python.exe" -m secondme.mcp_server
+```
+
+VS Code user `mcp.json`:
+```json
+{ "servers": { "secondme": { "type": "stdio", "command": "<repo>/.venv/Scripts/python.exe", "args": ["-m", "secondme.mcp_server"] } } }
+```
+
+The MCP server and hooks use the same `~/.secondme` database; the app doesn't have to be running.
+They need the Python install (the packaged .exe has no console for stdio).
+
+## Build the desktop app
+
+```bash
+python packaging/build.py            # add --console to see logs
+```
+
+| OS | Output |
+|---|---|
+| Windows | `dist/SecondMe/SecondMe.exe`, `dist/SecondMe-windows.zip` |
+| macOS | `dist/SecondMe.app`, `dist/SecondMe-macos.zip` |
+| Linux | `dist/SecondMe/SecondMe`, `dist/SecondMe-linux.tar.gz` (needs GTK WebKit, falls back to the browser) |
+
+PyInstaller builds for the OS it runs on. `.github/workflows/desktop-build.yml` builds all three
+(tests first) on a tag push or manual run.
+
+## Architecture
+
+Generated with `corewishlib-api create secondme --api-only --no-auth --ai`, then extended.
+
+```
+src/secondme/
+  domain/          entities (Resource, Skill, AgentProfile, Team, ActivityEvent) + repository contracts
+  application/     CQRS commands/queries (auto-discovered by the mediator)
+    knowledge/     KnowledgeService: save/enrich/search/import/map
+    brain/         BrainRuntime: tools, skills, agents, team orchestration, chat; Builder
+    activity/      history log, dashboard
+  infrastructure/  SQLAlchemy repos, web fetcher, model provider, offline model, settings store, starter kit
+  api/routes/      FastAPI routers (auto-registered)
+  web/static/      UI (plain HTML/CSS/JS, no build step, works offline)
+  desktop.py       launcher: server thread + pywebview window
+packaging/         PyInstaller build
+```
+
+Adding a capability: write a `@tool` in `BrainRuntime.build_tools()`. It becomes available
+to chat, and selectable for skills and agents in the UI.
+
+## Dev
+
+```bash
+pytest          # 31 tests, offline (no network, no LLM)
+ruff check .
+python scripts/manage_db.py seed       # demo resources
+python scripts/manage_db.py revision "msg"   # schema change -> Alembic migration
+```
+
+## Next increments (ideas)
+
+- Semantic search with embeddings (corewishlib vector DB service) instead of keywords
+- Browser extension / share target to capture URLs in one click
+- Scheduled skills (e.g. weekly "what's new in my saved libraries")
+- MCP servers as tools; GitHub stars import; streaming answers

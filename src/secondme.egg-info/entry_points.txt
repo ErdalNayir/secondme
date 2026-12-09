@@ -1,0 +1,5 @@
+[console_scripts]
+secondme = secondme.desktop:main
+secondme-client = secondme.client:main
+secondme-hook = secondme.hooks:main
+secondme-mcp = secondme.mcp_server:main

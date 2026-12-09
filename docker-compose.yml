@@ -1,0 +1,63 @@
+# SecondMe as a shared server: app + Postgres (pgvector) + Redis.
+#
+#   cp .env.server.example .env      # set SECRET_KEY and POSTGRES_PASSWORD
+#   docker compose up -d --build
+#   open http://<server>:8765        # the first account you create becomes admin
+#
+# Redis is provisioned for the job queue / live run updates (next phase); pgvector for semantic search.
+name: secondme
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: secondme
+      POSTGRES_USER: secondme
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-secondme}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"   # local only (dev / tests)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U secondme -d secondme"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+
+  app:
+    build:
+      context: .
+      additional_contexts:
+        corewishlib: ../corewishlib_python
+    image: secondme:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+psycopg://secondme:${POSTGRES_PASSWORD:-secondme}@db:5432/secondme
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env (e.g. python -c "import secrets;print(secrets.token_urlsafe(48))")}
+      DEPLOYMENT: server
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+      CORS_ORIGINS: ${PUBLIC_URL:-http://localhost:8765}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${APP_PORT:-8765}:8765"
+    volumes:
+      - home:/data
+
+volumes:
+  pgdata:
+  redisdata:
+  home:

@@ -1,0 +1,97 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secondme"
+version = "0.1.0"
+description = "SecondMe - your personal AI second brain: knowledge, skills, agents and teams (local-first)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+    "loguru",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13.0",
+    "httpx>=0.27",
+    "python-multipart",
+    "mcp>=2.3",
+    "truststore>=0.9",  # trust the OS certificate store (company / private CAs)
+    "cryptography>=42",  # read certificates to show and pin them
+    "openpyxl>=3.1",  # read Excel files
+    "pypdf>=4",  # read PDFs
+    "python-docx>=1.1",  # read Word files
+    "pandas>=2.2",  # the brain's code runner: data analysis
+    "matplotlib>=3.8",  # the brain's code runner: charts
+    "corewishlib[fastapi,database,migrations,ai,ai-openai,auth,crypto]>=4.0.0",
+]
+
+[project.optional-dependencies]
+# Install with: pip install -e .[dev]
+dev = [
+    "pytest",
+    "httpx",
+    "ruff",
+]
+# Shared server on Postgres (+ pgvector): pip install -e .[postgres]
+postgres = [
+    "psycopg[binary]>=3.2",
+    "pgvector>=0.3",
+    "redis>=5.0",
+]
+# Native desktop window + packaging: pip install -e .[desktop]
+desktop = [
+    "pywebview>=5.0",
+    "pyinstaller>=6.6",
+    "pystray>=0.19",  # tray icon of the background server
+    "Pillow>=10",
+]
+
+[project.scripts]
+secondme = "secondme.desktop:main"
+secondme-mcp = "secondme.mcp_server:main"
+secondme-hook = "secondme.hooks:main"
+secondme-client = "secondme.client:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.package-data]
+secondme = ["web/static/*", "web/static/brand/*", "infrastructure/database/migrations/*", "infrastructure/database/migrations/versions/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/F: pycodestyle + pyflakes, I: import sorting, B: bugbear, UP: pyupgrade
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency markers are meant to be used as argument defaults.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header", "fastapi.Body", "fastapi.File"]
+
+[tool.ruff.lint.isort]
+# Import blocks: stdlib, third-party, corewishlib, then this project.
+combine-as-imports = true
+section-order = ["future", "standard-library", "third-party", "corewishlib", "first-party", "local-folder"]
+
+[tool.ruff.lint.isort.sections]
+corewishlib = ["corewishlib"]
+
+[tool.ruff.lint.per-file-ignores]
+# conftest sets environment variables before application imports on purpose.
+"tests/conftest.py" = ["E402"]
+# Entry points put src/ on sys.path before importing the app.
+"main.py" = ["E402"]
+"scripts/*.py" = ["E402"]
+"packaging/*.py" = ["E402"]
