@@ -14,6 +14,8 @@ import httpx
 import pandas as pd
 import pytest
 
+from corewishlib.ai import ToolError
+
 from conftest import API, data
 from secondme.application.common.scope import use_scope
 from secondme.infrastructure.connectors.factory import ConnectorFactory
@@ -60,6 +62,9 @@ def test_brain_saves_code_as_a_tool_after_approval(client, admin_scope):
             "parameters": json.dumps({"type": "object", "properties": {"net": {"type": "number"}}, "required": ["net"]})}))
     assert proposed["status"] == "waiting_for_approval"
     assert "vat_calc" not in _tools(client, admin_scope)  # not usable before approval
+    again = {"name": "vat_calc", "description": "same again", "code": "def run():\n    return 1\n"}
+    with use_scope(admin_scope), pytest.raises(ToolError, match="already waiting"):  # never proposed twice
+        asyncio.run(tools["create_tool"].run(again))
     data(client.post(f"{API}/approvals/{proposed['approval_id']}/approve"))
     deadline = time.time() + 20
     while time.time() < deadline and "vat_calc" not in _tools(client, admin_scope):
@@ -68,6 +73,8 @@ def test_brain_saves_code_as_a_tool_after_approval(client, admin_scope):
     with use_scope(admin_scope):
         result = asyncio.run(tools["vat_calc"].run({"net": 100}))
     assert result["result"] == {"gross": 120.0}
+    with use_scope(admin_scope), pytest.raises(ToolError, match="already exists"):  # use it, don't recreate it
+        asyncio.run(tools["create_tool"].run(again))
     catalog = data(client.get(f"{API}/brain/tools"))["items"]  # agents / skills can pick it too
     assert any(t["name"] == "vat_calc" and t["group"] == "custom" for t in catalog)
 

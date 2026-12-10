@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     # off on a shared server (it runs as the server's user).
     CODE_RUNNER_ENABLED: bool | None = None
     CODE_TIMEOUT_SECONDS: int = 120
+    # Desktop: how often the background service reads this computer's location (Windows Location, else IP).
+    # 0 = off. A shared server never reads it: there each user's app window reports its own position.
+    LOCATION_REFRESH_MINUTES: int = 15
+    # Where a team writes its files when no project folder is given (one subfolder per team).
+    # Empty = "SecondMe Projects" in your user folder. Not used on a shared server.
+    PROJECTS_DIR: str = ""
 
     @property
     def code_runner_enabled(self) -> bool:

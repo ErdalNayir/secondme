@@ -109,3 +109,43 @@ def test_team_with_worker_runs_in_project_folder(client, tmp_path):
     skipped = data(client.post(f"{API}/agents/{worker['id']}/run", json={"prompt": "do it"}))
     assert "No project folder" in skipped["output"]
     assert client.post(f"{API}/agents", json={"name": "Bad", "role": "x", "worker": "rm-rf"}).status_code == 422
+
+
+def test_thinker_member_writes_code_into_project_folder(client, tmp_path, monkeypatch):
+    """A team member that is not a worker still gets the folder's file tools (and no chat step limit)."""
+    folder = tmp_path / "hello-service"
+    models = client.app.state.container.models
+    script = ScriptedChatModel([
+        ToolCall(id="1", name="write_file", arguments={"path": "pom.xml", "content": "<project/>"}),
+        ToolCall(id="2", name="write_file", arguments={"path": "src/App.java", "content": "class App {}"}),
+        "Wrote pom.xml and src/App.java.",
+    ])
+    monkeypatch.setattr(models, "get_model", lambda provider_id=None: script)
+    coder = data(client.post(f"{API}/agents", json={"name": "Code Generator", "role": "writes Spring Boot code",
+                                                   "tools": ["list_files", "read_file", "run_python"]}))
+    team = data(client.post(f"{API}/teams", json={"name": "Spring Init", "goal": "build", "mode": "sequential",
+                                                 "member_ids": [coder["id"]]}))
+
+    run = data(client.post(f"{API}/teams/{team['id']}/run", json={"task": "create the app", "workdir": str(folder)}))
+    assert (folder / "pom.xml").read_text() == "<project/>" and (folder / "src/App.java").exists()
+    assert run["steps"][0]["files"] == ["+ pom.xml", "+ src/App.java"]
+
+
+def test_team_without_folder_writes_to_its_default_folder(client, monkeypatch):
+    """No project folder given: the team writes into SecondMe Projects/<team> and can't propose tools mid-run."""
+    container = client.app.state.container
+    script = ScriptedChatModel([
+        ToolCall(id="1", name="create_tool", arguments={"name": "scaffold", "description": "x", "code": "def run(): 1"}),
+        ToolCall(id="2", name="write_file", arguments={"path": "pom.xml", "content": "<project/>"}),
+        "Wrote pom.xml.",
+    ])
+    monkeypatch.setattr(container.models, "get_model", lambda provider_id=None: script)
+    scaffolder = data(client.post(f"{API}/agents", json={"name": "Scaffolder", "role": "creates projects",
+                                                        "tools": ["run_python", "create_tool"]}))
+    team = data(client.post(f"{API}/teams", json={"name": "Default Folder Team", "goal": "build", "mode": "sequential",
+                                                 "member_ids": [scaffolder["id"]]}))
+
+    run = data(client.post(f"{API}/teams/{team['id']}/run", json={"task": "create the app"}))
+    folder = Path(container.workers.default_workdir("Default Folder Team"))
+    assert run["workdir"] == str(folder) and (folder / "pom.xml").read_text() == "<project/>"
+    assert "not found" in script.calls[1][-1].content.lower() or "unknown" in script.calls[1][-1].content.lower()

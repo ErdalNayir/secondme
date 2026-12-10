@@ -149,6 +149,32 @@ function startNotifications() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNotifications(); });
 }
 
+/** Location: while the app is open it sends this device's position (GPS / Wi-Fi) to SecondMe, so the brain knows
+ * where you are ("near me", weather). Sent when you moved ~200 m or every 10 minutes. Off: Settings > Location. */
+const geo = { watch: null, last: null, sentAt: 0 };
+const geoEnabled = () => { try { return localStorage.getItem("secondme.location") !== "0"; } catch { return true; } };
+function startLocation() {
+  if (!navigator.geolocation || !geoEnabled() || geo.watch !== null) return;
+  geo.watch = navigator.geolocation.watchPosition(sendPosition, () => { /* denied or no fix: Windows Location / IP is used */ },
+    { enableHighAccuracy: true, maximumAge: 120000, timeout: 60000 });
+}
+function stopLocation() {
+  if (geo.watch !== null) navigator.geolocation.clearWatch(geo.watch);
+  geo.watch = null;
+}
+async function sendPosition(pos, force = false) {
+  const { latitude, longitude, accuracy } = pos.coords;
+  const moved = geo.last ? metresBetween(geo.last, pos.coords) : Infinity;
+  if (!force && moved < 200 && Date.now() - geo.sentAt < 600000) return;
+  geo.last = { latitude, longitude }; geo.sentAt = Date.now();
+  try { return await api("/location", { method: "POST", body: { latitude, longitude, accuracy } }); } catch { return null; }
+}
+function metresBetween(a, b) {
+  const rad = Math.PI / 180, dLat = (b.latitude - a.latitude) * rad, dLng = (b.longitude - a.longitude) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLng / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(h));
+}
+
 /** Run an async action with a busy button and an error toast. */
 async function busy(button, fn) {
   const label = button?.innerHTML;
@@ -158,19 +184,123 @@ async function busy(button, fn) {
   finally { if (button) { button.disabled = false; button.innerHTML = label; } }
 }
 
-/** Small safe markdown: escape first, then code, bold, italics, links, headings, bullets. */
+/** Safe markdown (all text is escaped): headings, ``` code blocks, tables, nested / numbered lists, quotes,
+ * rules, images, links, **bold**, *italic*, ~~strike~~ and `code`. */
 function md(text) {
-  let html = esc(text);
-  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  html = html.replace(/(^|[^*\w])_([^_\n]+)_(?=\s|$)/g, "$1<em>$2</em>");
-  html = html.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]])/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
-  html = html.replace(/^#{1,4} (.+)$/gm, "<strong>$1</strong>");
-  html = html.replace(/(?:^|\n)((?:[-•*] .+(?:\n|$))+)/g, (m, block) =>
-    "\n<ul>" + block.trim().split("\n").map((l) => `<li>${l.replace(/^[-•*] /, "")}</li>`).join("") + "</ul>");
-  html = html.replace(/\n{2,}/g, '<span class="pgap"></span>');
-  return html.replace(/\n/g, "<br>").replace(/<br><ul>/g, "<ul>").replace(/<\/ul><br>/g, "</ul>");
+  return mdBlocks(String(text || "").replace(/\r\n?/g, "\n").split("\n"));
 }
+
+const MD_ITEM = /^(\s*)([-*+•]|\d{1,3}[.)])\s+(.*)$/;
+const mdIndent = (line) => line.match(/^\s*/)[0].replace(/\t/g, "    ").length;
+
+/** Block level: one pass over the lines, each block type is detected by its first line. */
+function mdBlocks(lines) {
+  const out = [];
+  let para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${para.map(mdInline).join("<br>")}</p>`); para = []; } };
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if ((m = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)/))) {  // fenced code block
+      flush();
+      const fence = m[1], body = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith(fence)) body.push(lines[i++]);
+      i++;  // the closing fence
+      out.push(`<pre class="md-code">${m[2] ? `<span class="md-lang">${esc(m[2])}</span>` : ""}<code>${esc(body.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) { flush(); i++; continue; }
+    if ((m = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/))) {  // heading
+      flush();
+      const level = Math.min(m[1].length + 1, 6);  // # -> h2: an answer is never a page title
+      out.push(`<h${level}>${mdInline(m[2])}</h${level}>`);
+      i++; continue;
+    }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); out.push("<hr>"); i++; continue; }  // --- rule
+    if (/^\s{0,3}>/.test(line)) {  // > quote (may hold any markdown)
+      flush();
+      const quote = [];
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^\s{0,3}> ?/, ""));
+      out.push(`<blockquote>${mdBlocks(quote)}</blockquote>`);
+      continue;
+    }
+    if (line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || "")) {  // table
+      flush();
+      const cells = (row) => row.trim().replace(/\\\|/g, "\u0001").replace(/^\|/, "").replace(/\|$/, "")
+        .split("|").map((c) => c.trim().replace(/\u0001/g, "|"));
+      const aligns = cells(lines[i + 1]).map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : ""));
+      const cell = (tag, c, n) => `<${tag}${aligns[n] ? ` style="text-align:${aligns[n]}"` : ""}>${mdInline(c)}</${tag}>`;
+      const header = cells(line);
+      const rows = [];
+      i += 2;
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) rows.push(cells(lines[i++]));
+      out.push(`<div class="md-table"><table><thead><tr>${header.map((c, n) => cell("th", c, n)).join("")}</tr></thead><tbody>${
+        rows.map((r) => `<tr>${header.map((_, n) => cell("td", r[n] || "", n)).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (MD_ITEM.test(line)) { flush(); const [html, next] = mdList(lines, i); out.push(html); i = next; continue; }
+    para.push(line.trim());
+    i++;
+  }
+  flush();
+  return out.join("");
+}
+
+/** A list starting at lines[start]; each item's own lines (nested lists, code...) go through mdBlocks again. */
+function mdList(lines, start) {
+  const first = lines[start].match(MD_ITEM);
+  const base = mdIndent(lines[start]);
+  const ordered = /\d/.test(first[2]);
+  const items = [];
+  let i = start, blank = false, content = 0;  // content: the column an item's text starts at
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { blank = true; items[items.length - 1].push(""); i++; continue; }
+    const indent = mdIndent(line);
+    const m = line.match(MD_ITEM);
+    if (m && indent <= base + 1) {
+      if (/\d/.test(m[2]) !== ordered) break;  // another kind of list starts
+      items.push([m[3]]);
+      content = indent + m[2].length + 1;
+      blank = false;
+    } else if (indent > base) {  // nested list, code block or paragraph of this item
+      items[items.length - 1].push(line.replace(/^\s+/, (w) => w.replace(/\t/g, "    ")).slice(Math.min(indent, content)));
+    } else if (!blank && !/^\s*(`{3,}|~{3,}|#{1,6}\s|>|\|)/.test(line)) {
+      items[items.length - 1].push(line.trim());  // a wrapped line of the same item
+    } else break;
+    i++;
+  }
+  while (i > start && !lines[i - 1].trim()) i--;  // leave trailing blank lines to the caller
+  const tag = ordered ? "ol" : "ul";
+  const startAttr = ordered && parseInt(first[2], 10) !== 1 ? ` start="${parseInt(first[2], 10)}"` : "";
+  return [`<${tag}${startAttr}>${items.map((it) => `<li>${mdBlocks(it)}</li>`).join("")}</${tag}>`, i];
+}
+
+/** Inline: code spans, images and links are cut out first, so nothing inside them is formatted again. */
+function mdInline(text) {
+  const saved = [];
+  const keep = (html) => `\u0000${saved.push(html) - 1}\u0000`;
+  const safeUrl = (url) => (/^https?:\/\//i.test(url) || url.startsWith("/") ? url : "");
+  let s = String(text);
+  s = s.replace(/(`+)(.+?)\1(?!`)/g, (_, __, code) => keep(`<code>${esc(code.trim())}</code>`));
+  s = s.replace(/!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g, (all, alt, url) => (safeUrl(url)
+    ? keep(`<a class="md-img" href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.remove()"></a>`)
+    : all));
+  s = s.replace(/\[([^\]]+)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g, (all, label, url) => (safeUrl(url)
+    ? keep(`<a href="${esc(url)}" target="_blank" rel="noopener">${mdFormat(esc(label))}</a>`) : all));
+  s = s.replace(/https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g, (url) => keep(`<a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`));
+  s = mdFormat(esc(s));
+  return s.replace(/\u0000(\d+)\u0000/g, (_, n) => saved[Number(n)]);
+}
+const mdFormat = (html) => html
+  .replace(/\*\*\*(\S(?:.*?\S)?)\*\*\*/g, "<strong><em>$1</em></strong>")
+  .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "<strong>$1</strong>")
+  .replace(/(^|\W)__(\S(?:.*?\S)?)__(?!\w)/g, "$1<strong>$2</strong>")
+  .replace(/(^|[^*\w])\*([^\s*](?:.*?[^\s*])?)\*(?!\w)/g, "$1<em>$2</em>")
+  .replace(/(^|\W)_([^\s_](?:.*?[^\s_])?)_(?!\w)/g, "$1<em>$2</em>")
+  .replace(/~~(\S(?:.*?\S)?)~~/g, "<del>$1</del>");
 
 const ago = (iso) => {
   if (!iso) return "";
@@ -585,7 +715,11 @@ pages.brain = async () => {
       return "";
     }).join("");
     const videos = mediaEmbeds(m.text, (m.calls || []).filter((c) => ["youtube_search", "places_search"].includes(c.name)).map((c) => c.result).join(" "));
-    return `<div class="msg-bot">${avatar}<div>${skills}${calls ? `<div class="tool-calls">${calls}</div>` : ""}<div class="prose">${md(m.text)}</div>${videos}${actions}${sources}${webErr}${checked}${stepsDone}${copy}</div></div>`;
+    // pictures from image_search; a broken one falls back to its thumbnail, then disappears
+    const gallery = m.images?.length ? `<div class="gallery">${m.images.map((im) => `<a href="${esc(im.source || im.image)}" target="_blank"
+      rel="noopener" title="${esc(im.title)}"><img src="${esc(im.image)}" alt="${esc(im.title)}" loading="lazy" referrerpolicy="no-referrer"
+      ${im.thumbnail ? `data-fallback="${esc(im.thumbnail)}"` : ""} onerror="if (this.dataset.fallback) { this.src = this.dataset.fallback; delete this.dataset.fallback; } else this.parentNode.remove()"></a>`).join("")}</div>` : "";
+    return `<div class="msg-bot">${avatar}<div>${skills}${calls ? `<div class="tool-calls">${calls}</div>` : ""}<div class="prose">${md(m.text)}</div>${gallery}${videos}${actions}${sources}${webErr}${checked}${stepsDone}${copy}</div></div>`;
   };
   const render = () => {
     msgs.innerHTML = chatState.messages.length
@@ -673,7 +807,7 @@ pages.brain = async () => {
       }
       chatState.conversationId = r.conversation_id;
       chatState.messages[chatState.messages.length - 1] = { role: "bot", text: r.answer, calls: r.tool_calls, skills: r.matched_skills,
-        sources: r.sources, webError: r.web_error, review: r.review, steps: pending.steps };
+        sources: r.sources, webError: r.web_error, review: r.review, steps: pending.steps, images: r.images };
     } catch (err) {
       chatState.messages[chatState.messages.length - 1] = { role: "bot", text: "Something went wrong: " + err.message };
     }
@@ -1067,7 +1201,9 @@ function entityPage(cfg) {
         <textarea id="run-in" placeholder="${esc(cfg.runPlaceholder)}"></textarea>
         ${cfg.needsDir ? field("Project folder", `<input id="run-dir" list="dirs" placeholder="C:\\code\\my-project — created if it doesn't exist">
           <datalist id="dirs">${recentDirs().map((d) => `<option value="${esc(d)}">`).join("")}</datalist>`,
-          needsDir ? "Required: this has worker agents that write code here." : "Optional: gives the team this project's memory.") : ""}
+          needsDir ? "Required: this has worker agents that write code here." :
+            (session.status?.deployment === "server" ? "Optional: gives the team this project's memory."
+              : "Where the team writes its files. Empty = your “SecondMe Projects” folder (one folder per team).")) : ""}
         ${needsDir ? field("Run workers on", `<select id="run-runner">${session.status?.deployment === "server" ? "" : `<option value="">This computer (SecondMe app)</option>`}
           ${cache.runners.map((r) => `<option value="${r.id}">${esc(r.name)} — ${runnerOnline(r) ? "online" : "offline"}</option>`).join("")}</select>`,
           cache.runners.length ? "Your runners only — nobody else can run code on your computer." :
@@ -1470,6 +1606,40 @@ async function renderBackground(el) {
     busy(stop, async () => { await api("/system/background/stop", { method: "POST" }); toast("SecondMe stopped"); });
   };
 }
+/** Where SecondMe thinks you are, where that came from, and the switch for this device's GPS. */
+async function renderLocation(el) {
+  if (!el) return;
+  const SOURCES = { gps: "this device's GPS / Wi-Fi", windows: "Windows Location", ip: "your IP address (city level)" };
+  const draw = (here) => {
+    el.innerHTML = `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>Location</h2>
+        <span class="status-line"><span class="dot ${here ? "on" : ""}"></span>${here ? `From ${SOURCES[here.source] || here.source} · ${ago(here.updated_at)}` : "Unknown"}</span></div>
+      <div class="card-body stack">
+        <p class="muted">The brain uses it for "near me", weather and local questions. SecondMe checks this computer's location every 15 minutes
+          in the background (Windows Location, or your IP address when it's off); while the app is open it also uses this device's GPS.</p>
+        ${here ? `<div><b>${esc(here.address || `${here.latitude}, ${here.longitude}`)}</b>
+          <div class="muted small">${here.latitude}, ${here.longitude}${here.accuracy_m ? ` · ±${here.accuracy_m} m` : ""} ·
+          <a href="https://www.google.com/maps?q=${here.latitude},${here.longitude}" target="_blank" rel="noopener">Open in maps</a></div></div>` : ""}
+        <label class="chk"><input type="checkbox" id="loc-gps" ${geoEnabled() ? "checked" : ""}> Use this device's precise location while the app is open</label>
+        <div class="row"><button class="btn" id="loc-refresh">${icon("refresh")}Update now</button></div>
+      </div></section>`;
+    $("#loc-gps").onchange = (e) => {
+      try { localStorage.setItem("secondme.location", e.target.checked ? "1" : "0"); } catch { /* ignore */ }
+      if (e.target.checked) startLocation(); else stopLocation();
+      toast(e.target.checked ? "Precise location on" : "Precise location off");
+    };
+    $("#loc-refresh").onclick = (e) => busy(e.currentTarget, async () => {
+      let r = await api("/location/refresh", { method: "POST" });
+      if (geoEnabled() && navigator.geolocation) {  // the device's GPS is more precise than Windows / IP
+        const pos = await new Promise((ok) => navigator.geolocation.getCurrentPosition(ok, () => ok(null),
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }));
+        if (pos) r = { location: (await sendPosition(pos, true)) || r.location };
+      }
+      draw(r.location);
+      toast(r.location ? "Location updated" : "Couldn't find your location", !r.location);
+    });
+  };
+  try { draw((await api("/location")).location); } catch { el.innerHTML = ""; }
+}
 const PRESETS = {
   claude: { name: "Claude", type: "anthropic", model: "claude-opus-5-5", base_url: "" },
   openai: { name: "OpenAI", type: "openai", model: "gpt-4.1-mini", base_url: "" },
@@ -1485,6 +1655,7 @@ pages.settings = async () => {
   view.innerHTML = `<div class="page">
     ${head("Settings", "Add several model providers, then pick per agent and skill which one runs it. Keys stay on this computer.")}
     <div id="bg-card"></div>
+    <div id="loc-card"></div>
     <div class="split">
       <div class="stack">
         <section class="card"><div class="card-head"><h2>Model providers</h2><span class="hint">${s.providers.length} configured</span></div>
@@ -1665,6 +1836,7 @@ pages.settings = async () => {
     }
   };
   renderBackground($("#bg-card"));
+  renderLocation($("#loc-card"));
 };
 
 /** Audit log page: everything people did — chats, web searches, agent tools, settings, sign-ins... */
@@ -2332,6 +2504,7 @@ async function boot() {
   route();
   refreshStatus();
   startNotifications();
+  startLocation();
 }
 
 async function showAuth() {

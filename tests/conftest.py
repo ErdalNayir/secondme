@@ -19,6 +19,8 @@ TEST_HOME = Path(tempfile.mkdtemp(prefix="secondme-test-"))
 os.environ["SECONDME_HOME"] = str(TEST_HOME)
 os.environ["DATABASE_URL"] = os.environ.get("SECONDME_TEST_DATABASE_URL") or f"sqlite:///{(TEST_HOME / 'test.db').as_posix()}"
 os.environ["ENABLE_TRACING"] = "false"
+os.environ["PROJECTS_DIR"] = str(TEST_HOME / "projects")  # teams' default folders, never in your user folder
+os.environ["LOCATION_REFRESH_MINUTES"] = "0"  # no background location lookups (PowerShell / IP services) in tests
 os.environ["SECRET_KEY"] = "test-secret-key-0123456789-abcdefghijklmnop"
 for _var in ("SECONDME_SERVER", "SECONDME_TOKEN", "SECONDME_WORKSPACE"):
     os.environ.pop(_var, None)

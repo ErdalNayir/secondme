@@ -39,6 +39,16 @@ _runner_id: ContextVar[str] = ContextVar("secondme_runner", default="")
 _in_chat: ContextVar[bool] = ContextVar("secondme_in_chat", default=False)
 RemoteWorkers = Callable[[AgentProfile, str, str, str], Awaitable[WorkerResult]]
 
+# Team members working on a project folder: their extra instructions and step budget.
+PROJECT_MAX_STEPS = 40
+PROJECT_RULES = """Project folder: {folder}
+You can read and change this folder with list_files, read_file, write_file, edit_file and search_files.
+- If your role produces code, configuration or docs, WRITE them into the folder with write_file (complete file
+  content, no placeholders) or edit_file. Describing code in your answer does not create it.
+- run_python works in a different folder: never use it to create project files.
+- Look first (list_files) so you build on what earlier steps already wrote.
+- End with a short list of the files you wrote or changed."""
+
 # Tools that start other agents: never given to skills or team members (no recursion).
 ORCHESTRATION_TOOLS = {"run_skill", "run_team", "run_agent_background", "find_skills"}
 
@@ -71,6 +81,9 @@ How to work:
   places, addresses, opening hours -> places_search; weather -> weather;
   Drive files -> drive_search/drive_read; GitHub / Azure DevOps issues, work items and pull requests -> their tools;
   repositories -> git_* tools. Do it, don't just describe how.
+- Do exactly what the user asked, in the form they asked for. "Show me N images/photos of X" -> image_search with
+  limit=N (the chat displays the pictures; never answer with a list of image links instead). "Show a video" ->
+  youtube_search (shown as players). "Where am I" / "near me" / "here" -> use the user's location given below.
 - Bigger jobs for a team (run_team) run in the background: say they started and that the user gets a notification.
 - No tool for it? Write Python and run it with run_python (data analysis on uploaded Excel/CSV/PDF files, charts,
   calculations, conversions, public APIs). Charts and files you create are shown to the user. If the user will need it
@@ -125,6 +138,7 @@ class BrainRuntime:
         self.workers = workers
         # Set by the container (optional capabilities).
         self.web = None  # IWebSearch
+        self.location = None  # ILocationService: where the user is ("near me", weather)
         self.discovery = None  # SkillDiscovery
         self.connectors = None  # ConnectorService (GitHub, Azure DevOps, Google, git)
         self.notifier = None  # Notifier
@@ -330,6 +344,23 @@ class BrainRuntime:
                 raise ToolError(str(exc)) from exc
 
         @tool
+        async def image_search(query: str, limit: int = 6) -> list[dict]:
+            """Find pictures on the web. Use it whenever the user wants to SEE images/photos/pictures of something
+            ("show me 5 cat images"). The chat shows the returned pictures as a gallery under your answer,
+            so do not list their URLs; just say briefly what you found.
+
+            Args:
+                query: What the pictures should show, e.g. "cute cats" or "Galata Tower at night".
+                limit: How many pictures (1-20); use the number the user asked for.
+            """
+            if runtime.web is None:
+                raise ToolError("Image search is not available")
+            images = await runtime.web.search_images(query, limit)
+            if not images:
+                raise ToolError(f"No pictures found for: {query}")
+            return images
+
+        @tool
         async def find_skills(query: str) -> dict:
             """Look for ready-made skills (SKILL.md) on GitHub for a task. Found skills are NOT installed:
             they wait for the user's review in Skills > Discover. Tell the user to review them.
@@ -348,7 +379,7 @@ class BrainRuntime:
                                         "risk": [f["message"] for f in c.risk_flags if f["level"] == "high"]} for c in found],
                     "note": "Not installed. The user approves or rejects them in Skills > Discover."}
 
-        catalog = [search_knowledge, save_url, save_note, read_url, web_search, recall_forgotten, remember, recall,
+        catalog = [search_knowledge, save_url, save_note, read_url, web_search, image_search, recall_forgotten, remember, recall,
                    list_skills, find_skills, list_teams, run_skill, run_team, run_agent_background]
         if runtime.connectors is not None:
             from secondme.application.connectors.tools import connector_tools
@@ -357,7 +388,15 @@ class BrainRuntime:
         if runtime.code_runner is not None and runtime.code_runner.enabled and runtime.connectors is not None:
             from secondme.application.automation.agent_tools import code_tools
 
-            catalog += code_tools(runtime.code_runner, runtime.connectors.request_approval)
+            async def tool_state(name: str) -> str:
+                if runtime.custom_tools is not None and any(t.name == name for t in await runtime.custom_tools.visible()):
+                    return "exists"
+                if runtime.jobs is not None and any(j.kind == "create_tool" and (j.payload or {}).get("name") == name
+                                                    for j in await runtime.jobs.waiting()):
+                    return "waiting"
+                return ""
+
+            catalog += code_tools(runtime.code_runner, runtime.connectors.request_approval, tool_state)
         if not orchestration:
             catalog = [t for t in catalog if t.name not in ORCHESTRATION_TOOLS]
         if names is not None:
@@ -398,10 +437,11 @@ class BrainRuntime:
     def _label(self, provider_id: str) -> str:
         return self._models.label(provider_id or None)
 
-    def _new_agent(self, system_prompt: str, tools: list[Tool], name: str, provider_id: str = "") -> Agent:
+    def _new_agent(self, system_prompt: str, tools: list[Tool], name: str, provider_id: str = "",
+                   min_iterations: int = 0) -> Agent:
         return Agent(
             model=self._models.get_model(provider_id or None), tools=tools, system_prompt=system_prompt,
-            max_iterations=self._models.max_iterations, name=name,
+            max_iterations=max(self._models.max_iterations, min_iterations), name=name,
         )
 
     async def run_skill(self, skill: Skill, input_text: str, provider_id: str | None = None,
@@ -439,12 +479,23 @@ class BrainRuntime:
                      "to build on what the user already saved.")
         if extra_prompt:
             parts.append(extra_prompt)
-        tools = await self.all_tools(profile.tools, orchestration=False) + list(extra_tools or [])
-        return self._new_agent("\n\n".join(parts), tools, profile.name, profile.provider_id)
+        extra = list(extra_tools or [])
+        taken = {t.name for t in extra}  # project folder list_files / read_file replace the file-folder ones
+        if any(t.name == "write_file" for t in extra):
+            taken.add("create_tool")  # it writes the files itself; a tool waiting for approval would stall the run
+        tools = await self.all_tools(profile.tools, orchestration=False)
+        if self.custom_tools is not None:  # tools the user approved later count too, even if not in the agent's list
+            have = {t.name for t in tools}
+            custom = [t for t in await self.custom_tools.as_tools() if t.name not in have]
+            tools += [_audited_tool(t, self.audit) for t in custom] if self.audit is not None else custom
+        tools = [t for t in tools if t.name not in taken] + extra
+        # writing a whole project takes many tool calls: never stop a folder run after the chat's few steps
+        return self._new_agent("\n\n".join(parts), tools, profile.name, profile.provider_id,
+                               min_iterations=PROJECT_MAX_STEPS if extra else 0)
 
     async def run_agent(self, profile: AgentProfile, prompt: str, workdir: str = "", runner_id: str = "") -> RunResult:
         _runner_id.set(runner_id)
-        if profile.worker:
+        if profile.worker or workdir:  # a project folder: the agent works on its files
             run = RunResult(output="", workdir=workdir)
             run.output = await self._member_run(profile, await self._with_project(prompt, workdir), run, workdir)
             await self._activity.record("agent_run", profile.name, input=truncate(prompt, 500),
@@ -464,6 +515,8 @@ class BrainRuntime:
         if not members:
             raise ValueError(f"Team '{team.name}' has no members")
         _runner_id.set(runner_id)
+        if not workdir and not runner_id:  # the team still needs somewhere to write its files
+            workdir = self.workers.default_workdir(team.name)
         progress.emit("start", f"{team.name} ({team.mode}) started", members=[m.name for m in members])
         full_task = await self._with_project(task, workdir)
         if team.mode == MODE_HIERARCHICAL:
@@ -513,11 +566,29 @@ class BrainRuntime:
             if result.files:
                 output += "\n\nFiles changed:\n" + "\n".join(result.files[:60])
             return output
-        agent = await self._agent_from_profile(member, extra_prompt=extra_prompt)
+        # A project folder on this machine: thinkers get its file tools too, so whoever writes code saves it there.
+        # (On a user's runner the folder is on their computer: only workers reach it.)
+        folder_tools, before = [], None
+        if workdir and not _runner_id.get():
+            try:
+                folder_tools = self.workers.folder_tools(workdir)
+                before = self.workers.snapshot(workdir)
+            except ValueError:
+                folder_tools = []
+            if self.audit is not None:
+                folder_tools = [_audited_tool(t, self.audit) for t in folder_tools]
+        rules = PROJECT_RULES.format(folder=workdir) if folder_tools else ""
+        agent = await self._agent_from_profile(member, extra_tools=folder_tools,
+                                               extra_prompt="\n\n".join(filter(None, [extra_prompt, rules])))
         result = await agent.run(prompt)
         _add_step(run, result, name, prompt, self._label(member.provider_id))
+        files = self.workers.changed_files(before, self.workers.snapshot(workdir)) if before is not None else []
+        run.steps[-1].files = files
         progress.emit("step_done", f"{name} finished", agent=name, model=self._label(member.provider_id),
-                      output=truncate(result.output, 1500), tools=[e.name for e in result.tool_executions])
+                      output=truncate(result.output, 1500), tools=[e.name for e in result.tool_executions],
+                      files=files[:60])
+        if files:  # the next member sees what is already on disk
+            return result.output + "\n\nFiles changed:\n" + "\n".join(files[:60])
         return result.output
 
     async def _run_sequential(self, team: Team, members: list[AgentProfile], task: str, workdir: str) -> RunResult:
@@ -680,6 +751,9 @@ class BrainRuntime:
         matched = _match_skills(message, all_skills)
         teams = await self._teams.list_all()
         context = [BRAIN_PROMPT, f"Now: {_now_text()}. Dates up to today are in the past, not the future."]
+        here = self.location.current(scope.user_id) if self.location is not None else None
+        if here:
+            context.append(_location_text(here))
         if all_skills:
             context.append("User's skills: " + ", ".join(s.name for s in all_skills[:40]))
         if teams:
@@ -748,6 +822,7 @@ class BrainRuntime:
             "tools_used": tools_used,
             "tool_calls": [{"name": e.name, "arguments": e.arguments, "result": truncate(e.result, 1500),
                             "is_error": e.is_error} for e in executions],
+            "images": _found_images(executions),  # image_search pictures, shown as a gallery under the answer
             "review": review,
             "matched_skills": [s.name for s in matched],
             "completed": result.completed,
@@ -806,7 +881,8 @@ class BrainRuntime:
                   "(2) parts of the request that were not done (e.g. asked to open / send / create / analyse something and it "
                   "was only described); (3) claims that an action happened when no tool did it. Ignore style. "
                   "How this app works: a YouTube / Vimeo / Spotify link in the answer IS opening the video (the chat shows a "
-                  "player); charts and files returned by tools are shown to the user; emails / events marked "
+                  "player); pictures returned by image_search are shown to the user as a gallery (the answer does not need "
+                  "their links); charts and files returned by tools are shown to the user; emails / events marked "
                   "'waiting_for_approval' are correctly waiting for the user's click — none of these are problems. "
                   'Reply with JSON only: {"ok": true} or {"ok": false, "issues": ["short, specific issue", ...]}')
         try:
@@ -912,6 +988,30 @@ def _strip_video(text: str, video_id: str) -> str:
 
 def _strip_url(text: str, url: str) -> str:
     return (text or "").replace(url, "(link removed — it doesn't exist)")
+
+
+def _location_text(here: dict) -> str:
+    """The user's location as a line of the system prompt."""
+    how = {"gps": "this device's GPS", "windows": "Windows Location", "ip": "the IP address, city level"}.get(here.get("source"), "")
+    place = here.get("address") or ", ".join(x for x in (here.get("district"), here.get("city"), here.get("country")) if x)
+    accuracy = f", ±{here['accuracy_m']} m" if here.get("accuracy_m") else ""
+    return (f"User's current location (from {how}{accuracy}, updated {here.get('updated_at', '')}): {place} "
+            f"(lat {here.get('latitude')}, lng {here.get('longitude')}). Use it for 'near me', 'here', weather and local "
+            "questions (e.g. places_search 'pharmacy near <district, city>', weather '<city>').")
+
+
+def _found_images(executions: list) -> list[dict]:
+    """Every picture image_search returned in this answer (the full list: tool_calls results are cut short)."""
+    images: list[dict] = []
+    for execution in executions:
+        if execution.name != "image_search" or execution.is_error:
+            continue
+        try:
+            found = json.loads(execution.result)
+        except (TypeError, ValueError):
+            continue
+        images += [i for i in found if isinstance(i, dict) and i.get("image")] if isinstance(found, list) else []
+    return images[:40]
 
 
 

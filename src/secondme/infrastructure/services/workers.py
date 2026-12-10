@@ -82,8 +82,11 @@ def changed_files(before: dict, after: dict) -> list[str]:
 
 
 class WorkerRunner(IWorkerRunner):
-    def __init__(self, models: IModelProvider, claude_command: list[str] | None = None):
+    def __init__(self, models: IModelProvider, claude_command: list[str] | None = None, is_server: bool = False,
+                 projects_dir: Path | None = None):
         self._models = models
+        self._is_server = is_server
+        self._projects_dir = projects_dir or Path.home() / "SecondMe Projects"  # teams' default folders
         # How to launch Claude Code (overridable, e.g. in tests): default = `claude` on PATH.
         self._claude_command = claude_command
 
@@ -117,6 +120,23 @@ class WorkerRunner(IWorkerRunner):
         except Exception as exc:  # a worker failure must not kill the whole team run
             ok, output = False, f"{type(exc).__name__}: {exc}"
         return WorkerResult(ok=ok, output=output, files=changed_files(before, snapshot(folder)), label=label)
+
+    # -- project folder access for the other team members --------------------------
+
+    def default_workdir(self, name: str) -> str:
+        if self._is_server:  # the server's disk is nobody's project folder
+            return ""
+        slug = "".join(c if c.isalnum() or c in "-_" else "-" for c in name.strip()).strip("-") or "team"
+        return str(self._projects_dir / slug)
+
+    def folder_tools(self, workdir: str) -> list:
+        return coder_tools(resolve_workdir(workdir))
+
+    def snapshot(self, workdir: str) -> dict:
+        return snapshot(resolve_workdir(workdir))
+
+    def changed_files(self, before: dict, after: dict) -> list[str]:
+        return changed_files(before, after)
 
     # -- built-in coder ------------------------------------------------------------
 

@@ -1,0 +1,100 @@
+{
+  "name": "secondme-code",
+  "displayName": "SecondMe Code",
+  "description": "A coding assistant powered by your SecondMe: it reads, edits and tests your project, using your memory and saved knowledge.",
+  "version": "0.1.0",
+  "publisher": "secondme",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "secondme",
+          "title": "SecondMe",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "secondme": [
+        {
+          "type": "webview",
+          "id": "secondme.chat",
+          "name": "Code"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "secondme.newChat",
+        "title": "SecondMe: New Chat",
+        "icon": "$(add)"
+      },
+      {
+        "command": "secondme.setToken",
+        "title": "SecondMe: Set Access Token"
+      },
+      {
+        "command": "secondme.askAboutSelection",
+        "title": "SecondMe: Ask About Selection"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "secondme.newChat",
+          "when": "view == secondme.chat",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "secondme.askAboutSelection",
+          "when": "editorHasSelection",
+          "group": "secondme"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "SecondMe",
+      "properties": {
+        "secondme.server": {
+          "type": "string",
+          "default": "",
+          "description": "SecondMe server URL, e.g. http://127.0.0.1:8765. Empty = the server in ~/.secondme/client.json (secondme-client login), else http://127.0.0.1:8765."
+        },
+        "secondme.workspace": {
+          "type": "string",
+          "default": "",
+          "description": "SecondMe workspace id. Empty = the one in ~/.secondme/client.json, else your personal workspace."
+        },
+        "secondme.approvals": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "acceptEdits"
+          ],
+          "enumDescriptions": [
+            "Show every file change as a diff and ask before applying it; ask before every command.",
+            "Apply file changes directly (undo with Ctrl+Z); still ask before every command."
+          ],
+          "default": "ask",
+          "description": "When SecondMe asks before changing files."
+        },
+        "secondme.commandTimeoutSeconds": {
+          "type": "number",
+          "default": 180,
+          "description": "How long a command SecondMe runs (tests, builds) may take."
+        }
+      }
+    }
+  }
+}

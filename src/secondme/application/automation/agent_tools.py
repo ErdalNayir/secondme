@@ -12,8 +12,9 @@ from secondme.application.common.scope import current_scope
 CODE_TOOLS = ("run_python", "list_files", "read_file", "create_tool")
 
 
-def code_tools(runner, approvals) -> list[Tool]:
-    """runner: ICodeRunner; approvals: async (kind, title, payload) -> job (ConnectorService.request_approval)."""
+def code_tools(runner, approvals, tool_state=None) -> list[Tool]:
+    """runner: ICodeRunner; approvals: async (kind, title, payload) -> job (ConnectorService.request_approval);
+    tool_state: async name -> "exists" | "waiting" | "" (so the same tool is never proposed twice)."""
 
     @tool
     async def run_python(code: str) -> dict:
@@ -68,6 +69,12 @@ def code_tools(runner, approvals) -> list[Tool]:
             code: Python source defining run(...).
             parameters: JSON Schema of run's arguments, e.g. {"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}.
         """
+        state = await tool_state(name) if tool_state is not None else ""
+        if state == "exists":
+            raise ToolError(f"A tool named '{name}' already exists and is approved — call {name} directly instead")
+        if state == "waiting":
+            raise ToolError(f"'{name}' is already waiting for the user's approval — don't propose it again; "
+                            "tell the user to approve it and run the task again")
         if "def run(" not in code:
             raise ToolError("The code must define def run(...)")
         try:

@@ -20,6 +20,11 @@ def emit(kind: str, message: str = "", **data) -> None:
         sink({"kind": kind, "message": message, **data})
 
 
+def has_sink() -> bool:
+    """True when someone listens to emit() (a job, or a live stream to the person)."""
+    return _sink.get() is not None
+
+
 def set_sink(sink: Callable[[dict], None] | None):
     return _sink.set(sink)
 

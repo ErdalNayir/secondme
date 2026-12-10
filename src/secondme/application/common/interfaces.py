@@ -128,6 +128,10 @@ class IWebSearch(ABC):
     async def search(self, query: str, limit: int = 6) -> list[dict]:
         """[{title, url, snippet}]"""
 
+    @abstractmethod
+    async def search_images(self, query: str, limit: int = 6) -> list[dict]:
+        """[{title, image, thumbnail, source}]: image = the picture's URL, source = the page it is on."""
+
 
 class ISkillSource(ABC):
     """Finds and downloads skills (SKILL.md) on the web."""
@@ -169,6 +173,39 @@ class IWorkerRunner(ABC):
     @abstractmethod
     def label(self, profile) -> str:
         """Display name of the tool + model a worker uses."""
+
+    @abstractmethod
+    def default_workdir(self, name: str) -> str:
+        """Folder a team writes to when none was given (~/SecondMe Projects/<name>); "" on a shared server."""
+
+    @abstractmethod
+    def folder_tools(self, workdir: str) -> list:
+        """list_files / read_file / write_file / edit_file / search_files locked to the project folder: given to
+        team members that are not workers, so they can write the code too (creates the folder if needed)."""
+
+    @abstractmethod
+    def snapshot(self, workdir: str) -> dict:
+        """The folder's files (path -> mtime, size), to see what a step changed."""
+
+    @abstractmethod
+    def changed_files(self, before: dict, after: dict) -> list[str]:
+        """"+ new", "~ edited", "- deleted" between two snapshots."""
+
+
+class ILocationService(ABC):
+    """Where the user is right now (for "near me", weather, local questions)."""
+
+    @abstractmethod
+    def current(self, user_id: str) -> dict | None:
+        """{latitude, longitude, accuracy_m, city, district, region, country, address, source, updated_at} or None."""
+
+    @abstractmethod
+    async def report(self, user_id: str, latitude: float, longitude: float, accuracy: float | None = None) -> dict:
+        """The user's window / browser reported the device's position."""
+
+    @abstractmethod
+    async def refresh(self) -> dict | None:
+        """Read this computer's location now (None on a shared server)."""
 
 
 class IBackgroundService(ABC):

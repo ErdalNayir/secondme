@@ -13,3 +13,4 @@ logs/
 downloads/
 *.db
 *.sqlite3
+*.vsix

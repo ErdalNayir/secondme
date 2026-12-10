@@ -6,6 +6,8 @@ discovered automatically by `Mediator.register_package()`, which injects
 dependencies by type from the service map below.
 """
 
+from pathlib import Path
+
 from corewishlib.cqrs import LoggingBehavior, Mediator
 from corewishlib.events import EventBus
 from corewishlib.process import HealthTracker
@@ -18,12 +20,15 @@ from secondme.application.automation.custom_tools import CustomToolService
 from secondme.application.automation.watches import WatchService
 from secondme.application.brain.builder import Builder
 from secondme.application.brain.runtime import BrainRuntime
+from secondme.application.code.assistant import CodeAssistant
+from secondme.application.code.editor import EditorBridge
 from secondme.application.common.behaviors import PermissionBehavior, ProviderErrorBehavior
 from secondme.application.common.interfaces import (
     IBackgroundService,
     ICertificateInspector,
     ICodeRunner,
     IGoogleAppCredentials,
+    ILocationService,
     IModelCatalog,
     IModelProvider,
     ISettingsStore,
@@ -82,6 +87,7 @@ from secondme.infrastructure.services.background import BackgroundService
 from secondme.infrastructure.services.embedder import OpenAICompatibleEmbedder
 from secondme.infrastructure.services.integrations import IntegrationService
 from secondme.infrastructure.services.job_queue import make_queue
+from secondme.infrastructure.services.location import LocationService
 from secondme.infrastructure.services.mcp_client import McpClient
 from secondme.infrastructure.services.model_provider import ModelCatalog, ModelProvider
 from secondme.infrastructure.services.sandbox import CodeRunner
@@ -130,6 +136,8 @@ class ServiceContainer:
         self.fetcher = HttpWebFetcher(timeout=settings.FETCH_TIMEOUT_SECONDS, allow_private=settings.allow_private_fetch)
         self.integrations = IntegrationService(settings.home_dir)
         self.background = BackgroundService(settings.PORT, is_server=settings.is_server)
+        self.location = LocationService(settings.home_dir, is_server=settings.is_server,  # "near me", weather
+                                        refresh_minutes=settings.LOCATION_REFRESH_MINUTES)
 
         # --- Application services ---
         self.activity = ActivityLog(self.activity_repository)
@@ -139,14 +147,19 @@ class ServiceContainer:
         self.semantic = SemanticIndex(self.embeddings, self.embedder)
         self.knowledge = KnowledgeService(self.resources, self.activity, self.fetcher, self.models, self.semantic)
         self.memory = MemoryService(self.memories, self.knowledge, self.activity, self.semantic)
-        self.workers = WorkerRunner(self.models)
+        self.workers = WorkerRunner(self.models, is_server=settings.is_server,
+                                    projects_dir=Path(settings.PROJECTS_DIR).expanduser() if settings.PROJECTS_DIR else None)
         self.runtime = BrainRuntime(self.knowledge, self.skills, self.agents, self.teams, self.activity,
                                     self.models, self.fetcher, self.memory, self.workers)
         self.builder = Builder(self.runtime, self.skills, self.agents, self.teams, self.activity, self.models)
+        # the VS Code extension: the agent runs here, its file / terminal tools run in the person's editor
+        self.editor_bridge = EditorBridge()
+        self.code_assistant = CodeAssistant(self.runtime, self.models, self.memory, self.activity, self.editor_bridge)
         self.web_search = WebSearch(self.settings_store, default_provider="" if settings.is_server else "duckduckgo")
         self.discovery = SkillDiscovery(GitHubSkillSource(settings.GITHUB_TOKEN, self.fetcher), self.skill_candidates,
                                         self.skills, self.activity)
         self.runtime.web = self.web_search
+        self.runtime.location = self.location
         self.runtime.discovery = self.discovery
         self.jobs = JobService(self.job_repository, self.runners, self.memberships, make_queue(settings.REDIS_URL))
         register_run_handlers(self.jobs, self.runtime, self.teams, self.agents, self.skills)
@@ -280,6 +293,8 @@ class ServiceContainer:
                 KnowledgeService: self.knowledge,
                 BrainRuntime: self.runtime,
                 Builder: self.builder,
+                CodeAssistant: self.code_assistant,
+                EditorBridge: self.editor_bridge,
                 IdentityService: self.identity,
                 JobService: self.jobs,
                 SemanticIndex: self.semantic,
@@ -291,6 +306,7 @@ class ServiceContainer:
                 CustomToolService: self.custom_tool_service,
                 ICodeRunner: self.code_runner,
                 IBackgroundService: self.background,
+                ILocationService: self.location,
                 AuditLog: self.audit,
                 Notifier: self.notifier,
                 NotificationRepository: self.notifications,
@@ -316,6 +332,7 @@ class ServiceContainer:
                            for i in range(max(1, self.settings.JOB_WORKERS))]
         self._job_tasks.append(asyncio.create_task(self._purge_audit_loop(), name="audit-retention"))
         self._job_tasks.append(asyncio.create_task(self._watch_loop(), name="watches"))
+        self._job_tasks.append(asyncio.create_task(self.location.run_loop(), name="location"))
 
     async def _watch_loop(self):
         """Alarms: check every active watch every 2 minutes."""
