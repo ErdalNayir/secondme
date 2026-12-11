@@ -2,7 +2,7 @@
   "name": "secondme-code",
   "displayName": "SecondMe Code",
   "description": "A coding assistant powered by your SecondMe: it reads, edits and tests your project, using your memory and saved knowledge.",
-  "version": "0.1.0",
+  "version": "0.4.1",
   "publisher": "secondme",
   "license": "UNLICENSED",
   "engines": {
@@ -34,9 +34,37 @@
     },
     "commands": [
       {
+        "command": "secondme.openChat",
+        "title": "SecondMe: Open Chat",
+        "icon": {
+          "light": "media/icon-light.svg",
+          "dark": "media/icon-dark.svg"
+        }
+      },
+      {
         "command": "secondme.newChat",
         "title": "SecondMe: New Chat",
         "icon": "$(add)"
+      },
+      {
+        "command": "secondme.history",
+        "title": "SecondMe: Chat History",
+        "icon": "$(history)"
+      },
+      {
+        "command": "secondme.closeChatSidebar",
+        "title": "Close",
+        "icon": "$(close)"
+      },
+      {
+        "command": "secondme.closeChatAuxiliaryBar",
+        "title": "Close",
+        "icon": "$(close)"
+      },
+      {
+        "command": "secondme.closeChatPanel",
+        "title": "Close",
+        "icon": "$(close)"
       },
       {
         "command": "secondme.setToken",
@@ -50,16 +78,47 @@
     "menus": {
       "view/title": [
         {
+          "command": "secondme.history",
+          "when": "view == secondme.chat",
+          "group": "navigation@0"
+        },
+        {
           "command": "secondme.newChat",
           "when": "view == secondme.chat",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "secondme.closeChatSidebar",
+          "when": "view == secondme.chat && activeViewlet == workbench.view.extension.secondme",
+          "group": "navigation@9"
+        },
+        {
+          "command": "secondme.closeChatAuxiliaryBar",
+          "when": "view == secondme.chat && activeAuxiliary == workbench.view.extension.secondme",
+          "group": "navigation@9"
+        },
+        {
+          "command": "secondme.closeChatPanel",
+          "when": "view == secondme.chat && activePanel == workbench.view.extension.secondme",
+          "group": "navigation@9"
         }
+      ],
+      "commandPalette": [
+        { "command": "secondme.closeChatSidebar", "when": "false" },
+        { "command": "secondme.closeChatAuxiliaryBar", "when": "false" },
+        { "command": "secondme.closeChatPanel", "when": "false" }
       ],
       "editor/context": [
         {
           "command": "secondme.askAboutSelection",
           "when": "editorHasSelection",
           "group": "secondme"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "secondme.openChat",
+          "group": "navigation"
         }
       ]
     },
@@ -75,19 +134,6 @@
           "type": "string",
           "default": "",
           "description": "SecondMe workspace id. Empty = the one in ~/.secondme/client.json, else your personal workspace."
-        },
-        "secondme.approvals": {
-          "type": "string",
-          "enum": [
-            "ask",
-            "acceptEdits"
-          ],
-          "enumDescriptions": [
-            "Show every file change as a diff and ask before applying it; ask before every command.",
-            "Apply file changes directly (undo with Ctrl+Z); still ask before every command."
-          ],
-          "default": "ask",
-          "description": "When SecondMe asks before changing files."
         },
         "secondme.commandTimeoutSeconds": {
           "type": "number",

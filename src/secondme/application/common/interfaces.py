@@ -208,6 +208,45 @@ class ILocationService(ABC):
         """Read this computer's location now (None on a shared server)."""
 
 
+class IHostRunner(ABC):
+    """The desktop app running worker agents of a shared SecondMe server on this computer (no runner command)."""
+
+    @abstractmethod
+    def status(self) -> dict:
+        """{available, connected, server, name, state: off|connecting|online|error, error}."""
+
+    @abstractmethod
+    async def connect(self, server: str, email: str = "", password: str = "", token: str = "") -> dict:
+        """Sign in to the shared server (email + password, or an access token), keep it and start serving."""
+
+    @abstractmethod
+    def disconnect(self) -> dict:
+        """Stop serving and forget the connection."""
+
+
+class ICodeChatStore(ABC):
+    """The VS Code extension's saved chats (session history) of the current workspace and user.
+
+    A chat: {id, title, project, created_at, updated_at, messages: [wire messages]}.
+    """
+
+    @abstractmethod
+    def list(self) -> list[dict]:
+        """Newest first: [{id, title, project, updated_at}]."""
+
+    @abstractmethod
+    def get(self, conversation_id: str) -> dict | None:
+        """The whole chat, or None."""
+
+    @abstractmethod
+    def save(self, chat: dict) -> None:
+        """Create or replace the chat."""
+
+    @abstractmethod
+    def delete(self, conversation_id: str) -> bool:
+        """False when there was no such chat."""
+
+
 class IBackgroundService(ABC):
     """SecondMe running in the background on this computer (start at login, stop)."""
 

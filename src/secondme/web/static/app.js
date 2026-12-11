@@ -557,7 +557,7 @@ const STEP_NAMES = {
   outlook_calendar: "Reading your calendar", calendar_events: "Reading your calendar", drive_search: "Searching Drive",
   onedrive_search: "Searching OneDrive", places_search: "Searching Google Maps", weather: "Checking the weather",
   watch_create: "Creating an alert", run_team: "Starting a team in the background", run_agent_background: "Starting an agent in the background",
-  run_skill: "Running a skill", find_skills: "Looking for skills on GitHub",
+  run_skill: "Running a skill", find_skills: "Looking for skills on GitHub", run_subagents: "Running sub-agents in parallel",
 };
 const stepName = (tool) => STEP_NAMES[tool] || (tool.includes("__") ? `Using ${tool.replace("__", " › ")}` : tool.replace(/_/g, " "));
 /** Fold one live event into the pending answer's step list. */
@@ -1640,6 +1640,38 @@ async function renderLocation(el) {
   };
   try { draw((await api("/location")).location); } catch { el.innerHTML = ""; }
 }
+// Worker agents of a shared SecondMe server run on this computer: sign in once, the app runs them in the background.
+async function renderHostRunner(el) {
+  if (!el) return;
+  let r;
+  try { r = await api("/host-runner"); } catch { el.innerHTML = ""; return; }
+  if (!r.available) { el.innerHTML = ""; return; }
+  const STATES = { online: "Running", connecting: "Connecting…", error: "Can't reach the server", off: "Not connected" };
+  el.innerHTML = `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>Shared server workers</h2>
+      <span class="status-line"><span class="dot ${r.state === "online" ? "on" : ""}"></span>${STATES[r.state] || r.state}</span></div>
+    <div class="card-body stack">
+      <p class="muted">Does your team use a shared SecondMe server? Sign in here once: this app then runs its worker agents
+        (coder, Claude Code, git) on this computer in the background — whenever SecondMe runs, also after a restart. No command needed.</p>
+      ${r.connected ? `<div><b>${esc(r.server)}</b><div class="muted small">This computer: ${esc(r.name)}</div>
+          ${r.error ? `<div class="small" style="color:var(--err)">${esc(r.error)}</div>` : ""}</div>
+        <div class="row"><button class="btn" id="runner-off">Disconnect</button></div>`
+      : `<form id="runner-form" class="stack">
+          ${field("Server", `<input name="server" placeholder="https://secondme.company.com" required>`)}
+          ${field("Email", `<input name="email" type="email" autocomplete="username">`)}
+          ${field("Password", `<input name="password" type="password" autocomplete="current-password">`, "or paste an access token below")}
+          ${field("Access token", `<input name="token" type="password" autocomplete="off" spellcheck="false">`, "optional")}
+          <div class="row"><button class="btn primary">Connect</button></div></form>`}
+    </div></section>`;
+  const form = $("#runner-form");
+  if (form) form.onsubmit = (e) => { e.preventDefault(); busy(form.querySelector("button"), async () => {
+    const f = Object.fromEntries(new FormData(form));
+    await api("/host-runner", { method: "POST", body: f });
+    toast("Connected: this computer now runs the server's worker agents");
+    renderHostRunner(el);
+  }); };
+  const off = $("#runner-off");
+  if (off) off.onclick = () => busy(off, async () => { await api("/host-runner", { method: "DELETE" }); renderHostRunner(el); });
+}
 const PRESETS = {
   claude: { name: "Claude", type: "anthropic", model: "claude-opus-5-5", base_url: "" },
   openai: { name: "OpenAI", type: "openai", model: "gpt-4.1-mini", base_url: "" },
@@ -1656,6 +1688,7 @@ pages.settings = async () => {
     ${head("Settings", "Add several model providers, then pick per agent and skill which one runs it. Keys stay on this computer.")}
     <div id="bg-card"></div>
     <div id="loc-card"></div>
+    <div id="runner-card"></div>
     <div class="split">
       <div class="stack">
         <section class="card"><div class="card-head"><h2>Model providers</h2><span class="hint">${s.providers.length} configured</span></div>
@@ -1837,6 +1870,7 @@ pages.settings = async () => {
   };
   renderBackground($("#bg-card"));
   renderLocation($("#loc-card"));
+  renderHostRunner($("#runner-card"));
 };
 
 /** Audit log page: everything people did — chats, web searches, agent tools, settings, sign-ins... */

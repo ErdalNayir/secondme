@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from corewishlib.ai import ScriptedChatModel, ToolCall
+from corewishlib.ai import ScriptedChatModel, ToolCall, ToolError
 
 from conftest import data
 from secondme.domain.entities import AgentProfile
@@ -149,3 +149,17 @@ def test_team_without_folder_writes_to_its_default_folder(client, monkeypatch):
     folder = Path(container.workers.default_workdir("Default Folder Team"))
     assert run["workdir"] == str(folder) and (folder / "pom.xml").read_text() == "<project/>"
     assert "not found" in script.calls[1][-1].content.lower() or "unknown" in script.calls[1][-1].content.lower()
+
+
+def test_coder_tools_delete_and_rename_inside_the_folder_only(tmp_path):
+    (tmp_path / "old.txt").write_text("x")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "a.o").write_text("x")
+    tools = {t.name: t for t in coder_tools(tmp_path)}
+    assert tools["rename_file"].func(path="old.txt", new_path="docs/new.txt") == "moved old.txt -> docs/new.txt"
+    assert (tmp_path / "docs" / "new.txt").exists() and not (tmp_path / "old.txt").exists()
+    tools["delete_file"].func(path="build")
+    assert not (tmp_path / "build").exists()
+    for bad in (".", "../x"):
+        with pytest.raises(ToolError):
+            tools["delete_file"].func(path=bad)

@@ -22,13 +22,25 @@ Your files never have to be on the SecondMe server, so this also works with a sh
 
 If you already ran `secondme-client login`, steps 2 and 3 aren't needed: the server and token are read from `~/.secondme/client.json`.
 
+## In the chat
+
+- **Mode**: pick it below the input, or press Shift+Tab to switch.
+  - **Ask before edits**: you accept or reject every diff and every command.
+  - **Auto-accept edits**: file changes are applied directly, and Ctrl+Z undoes them. Commands still ask.
+  - **Auto**: nothing asks.
+  - **Plan first**: SecondMe only reads, then proposes a plan. Click "Yes, auto-accept edits" or "Yes, ask before each edit" to carry it out.
+- **Reasoning**: how hard the model thinks: default, off, low, medium, high, xhigh or max. On Claude it sets adaptive thinking with that effort (off means low, because current Claude models always think). On OpenAI-compatible models (GPT, Qwen and others) it sets `reasoning_effort`. If the model doesn't have the level you picked, the closest one it has is used; for example, medium on Qwen becomes high. Models without reasoning levels ignore it.
+- **Images**: paste a screenshot, drop it on the panel, or click **+**. Up to 5 per message, 5 MB each. The model must support images.
+- **Context**: the chat shows the conversation's approximate size. Long chats are compacted automatically, which means the earlier part is replaced by a summary. Type `/compact` to compact the chat yourself.
+- **History**: click the clock icon in the chat's title bar, or type `/history`, to open a past chat with its messages, diffs and commands, then write to continue it. The trash button next to a chat deletes it. Chats are saved in SecondMe, without pasted images.
+- **Web**: SecondMe searches the web and reads pages when it needs to, such as for library docs or error messages.
+
 ## Settings
 
 | Setting | Default | |
 |---|---|---|
 | `secondme.server` | from `client.json`, else `http://127.0.0.1:8765` | SecondMe URL |
 | `secondme.workspace` | from `client.json`, else personal | Workspace id |
-| `secondme.approvals` | `ask` | `acceptEdits` applies file changes without asking; you can undo them with Ctrl+Z. Commands always ask. |
 | `secondme.commandTimeoutSeconds` | `180` | Time limit for commands |
 
 ## Install
@@ -36,7 +48,7 @@ If you already ran `secondme-client login`, steps 2 and 3 aren't needed: the ser
 ```
 cd vscode-extension
 npx @vscode/vsce package --skip-license --allow-missing-repository
-code --install-extension secondme-code-0.1.0.vsix
+code --install-extension secondme-code-0.3.0.vsix
 ```
 
 To develop it, open this folder in VS Code and press F5. There is no build step: it is plain JavaScript.

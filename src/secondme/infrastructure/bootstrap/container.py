@@ -28,6 +28,7 @@ from secondme.application.common.interfaces import (
     ICertificateInspector,
     ICodeRunner,
     IGoogleAppCredentials,
+    IHostRunner,
     ILocationService,
     IModelCatalog,
     IModelProvider,
@@ -84,7 +85,9 @@ from secondme.infrastructure.repositories.sql_repositories import (
 )
 from secondme.infrastructure.seeding.starter_kit import install_starter_kit
 from secondme.infrastructure.services.background import BackgroundService
+from secondme.infrastructure.services.code_chat_store import FileCodeChatStore
 from secondme.infrastructure.services.embedder import OpenAICompatibleEmbedder
+from secondme.infrastructure.services.host_runner import HostRunner
 from secondme.infrastructure.services.integrations import IntegrationService
 from secondme.infrastructure.services.job_queue import make_queue
 from secondme.infrastructure.services.location import LocationService
@@ -154,7 +157,11 @@ class ServiceContainer:
         self.builder = Builder(self.runtime, self.skills, self.agents, self.teams, self.activity, self.models)
         # the VS Code extension: the agent runs here, its file / terminal tools run in the person's editor
         self.editor_bridge = EditorBridge()
-        self.code_assistant = CodeAssistant(self.runtime, self.models, self.memory, self.activity, self.editor_bridge)
+        # the desktop app runs a shared server's worker agents on this computer (no `secondme-client runner`)
+        self.host_runner = HostRunner(settings.home_dir, settings.PORT, is_server=settings.is_server)
+        self.code_assistant = CodeAssistant(self.runtime, self.models, self.memory, self.activity, self.editor_bridge,
+                                            compact_at=settings.CODE_COMPACT_TOKENS,
+                                            chats=FileCodeChatStore(settings.home_dir))  # session history
         self.web_search = WebSearch(self.settings_store, default_provider="" if settings.is_server else "duckduckgo")
         self.discovery = SkillDiscovery(GitHubSkillSource(settings.GITHUB_TOKEN, self.fetcher), self.skill_candidates,
                                         self.skills, self.activity)
@@ -307,6 +314,7 @@ class ServiceContainer:
                 ICodeRunner: self.code_runner,
                 IBackgroundService: self.background,
                 ILocationService: self.location,
+                IHostRunner: self.host_runner,
                 AuditLog: self.audit,
                 Notifier: self.notifier,
                 NotificationRepository: self.notifications,
@@ -333,6 +341,7 @@ class ServiceContainer:
         self._job_tasks.append(asyncio.create_task(self._purge_audit_loop(), name="audit-retention"))
         self._job_tasks.append(asyncio.create_task(self._watch_loop(), name="watches"))
         self._job_tasks.append(asyncio.create_task(self.location.run_loop(), name="location"))
+        self.host_runner.start()
 
     async def _watch_loop(self):
         """Alarms: check every active watch every 2 minutes."""
@@ -366,6 +375,7 @@ class ServiceContainer:
     async def shutdown(self):
         for task in self._job_tasks:
             task.cancel()
+        self.host_runner.stop()
 
     def integration_summary(self) -> dict:
         return {"database": True, "ai": self.models.describe()}

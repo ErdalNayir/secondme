@@ -1,6 +1,6 @@
 """Code-chat use case: the VS Code extension sends a request; the assistant works on the project through the editor."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from corewishlib.cqrs import Command
 from corewishlib.validation import Validator
@@ -14,6 +14,9 @@ class CodeChatCommand(Command):
     conversation_id: str | None = None
     project: str = ""
     context: str = ""
+    mode: str = "ask"
+    effort: str = ""
+    images: list[dict] = field(default_factory=list)  # [{"media_type", "data" (base64)}]
 
 
 class CodeChatCommandValidator(Validator):
@@ -27,4 +30,5 @@ class CodeChatHandler:
         self._assistant = assistant
 
     async def handle(self, command: CodeChatCommand) -> dict:
-        return await self._assistant.chat(command.message, command.conversation_id, command.project, command.context)
+        return await self._assistant.chat(command.message, command.conversation_id, command.project, command.context,
+                                          command.mode, command.effort, command.images)

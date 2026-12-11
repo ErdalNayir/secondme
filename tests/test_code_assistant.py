@@ -114,3 +114,292 @@ def test_code_chat_streams_the_answer(client, monkeypatch):
 def test_unknown_tool_result_is_404(client):
     response = client.post(f"{API}/code/tool-results/nope", json={"result": "x"})
     assert response.status_code == 404
+
+
+class RecordingModel:
+    """Answers every call; remembers the tools, messages and system prompt it was given."""
+
+    def __init__(self, answer="Done.", summary="SUMMARY: edited app.py"):
+        self.answer, self.summary = answer, summary
+        self.calls = []
+
+    async def complete(self, messages, tools=(), system=None):
+        from corewishlib.ai import Message
+        from corewishlib.ai.types import END_TURN, ChatResponse, Usage
+
+        self.calls.append({"tools": [t.name for t in tools], "messages": list(messages), "system": system or ""})
+        text = self.summary if "summarize" in (system or "") else self.answer
+        return ChatResponse(Message.assistant(text), END_TURN, Usage(0, 0))
+
+
+def chat(assistant, **kwargs):
+    async def go():
+        token = progress.set_sink(lambda event: None)
+        try:
+            return await assistant.chat(**kwargs)
+        finally:
+            progress.reset_sink(token)
+
+    with use_scope(OWNER):
+        return asyncio.run(go())
+
+
+def test_plan_mode_can_only_look():
+    model = RecordingModel("1. Change app.py ...")
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(model), None, FakeActivity(), EditorBridge())
+    result = chat(assistant, message="add logging", mode="plan")
+    tools = set(model.calls[0]["tools"])
+    assert {"read_file", "search", "list_files"} <= tools
+    assert not tools & {"edit_file", "write_file", "run_command"}
+    assert "PLAN MODE" in model.calls[0]["system"] and result["mode"] == "plan"
+
+
+def test_images_go_with_the_message_and_long_chats_are_compacted():
+    model = RecordingModel()
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(model), None, FakeActivity(), EditorBridge(), compact_at=1000)
+    image = {"media_type": "image/png", "data": "aGVsbG8="}
+    first = chat(assistant, message="what is wrong in this screenshot?", images=[image])
+    sent = model.calls[0]["messages"][-1]
+    assert sent.provider_data["images"] == [image] and first["context_tokens"] >= 1500  # a picture counts
+
+    second = chat(assistant, message="now fix it", conversation_id=first["conversation_id"])
+    summary_call, answer_call = model.calls[1], model.calls[2]
+    assert "summarize" in summary_call["system"] and "1 image(s) attached" in summary_call["messages"][0].content
+    assert "SUMMARY: edited app.py" in answer_call["messages"][0].content  # the old turns were replaced
+    assert second["context_tokens"] < first["context_tokens"]
+
+
+def test_streaming_models_send_images_and_reasoning_effort():
+    from types import SimpleNamespace as NS
+
+    import httpx
+    import openai
+
+    from corewishlib.ai import Message
+
+    from secondme.application.common import model_options
+    from secondme.infrastructure.services.streaming_models import StreamingOpenAIChatModel
+
+    sent = []
+
+    async def create(**params):
+        sent.append(params)
+        if "reasoning_effort" in params:  # a model without reasoning levels
+            raise openai.BadRequestError("unknown parameter", response=httpx.Response(400, request=httpx.Request("POST", "http://x")),
+                                         body=None)
+
+        async def chunks():
+            yield NS(usage=None, choices=[NS(delta=NS(content="Hi", tool_calls=None), finish_reason="stop")])
+        return chunks()
+
+    model = StreamingOpenAIChatModel("m", client=NS(chat=NS(completions=NS(create=create))))
+    message = model_options.attach_images(Message.user("look"), [{"media_type": "image/png", "data": "QUJD"}])
+
+    async def go():
+        token = progress.set_sink(lambda event: None)
+        try:
+            with progress.streaming(True), model_options.reasoning("max"):
+                return await model.complete([message])
+        finally:
+            progress.reset_sink(token)
+
+    response = asyncio.run(go())
+    assert response.message.content == "Hi"
+    assert sent[0]["reasoning_effort"] == "max" and "reasoning_effort" not in sent[1]  # asked again without it
+    content = sent[1]["messages"][0]["content"]
+    assert content[0] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
+    assert content[1] == {"type": "text", "text": "look"}
+
+
+def test_reasoning_level_falls_back_to_the_closest_one_the_model_has():
+    from types import SimpleNamespace as NS
+
+    import httpx
+    import openai
+
+    from corewishlib.ai import Message
+
+    from secondme.application.common import model_options
+    from secondme.infrastructure.services.streaming_models import StreamingOpenAIChatModel
+
+    sent = []
+
+    async def create(**params):  # like Qwen: only off / low / high / xhigh
+        sent.append(params.get("reasoning_effort"))
+        if params.get("reasoning_effort") not in ("xhigh", "high", "low", "off"):
+            raise openai.BadRequestError("reasoning_effort must be one of ('xhigh', 'high', 'low', 'off')",
+                                         response=httpx.Response(400, request=httpx.Request("POST", "http://x")), body=None)
+
+        async def chunks():
+            yield NS(usage=None, choices=[NS(delta=NS(content="ok", tool_calls=None), finish_reason="stop")])
+        return chunks()
+
+    model = StreamingOpenAIChatModel("qwen", client=NS(chat=NS(completions=NS(create=create))))
+
+    async def ask(level):
+        token = progress.set_sink(lambda event: None)
+        try:
+            with progress.streaming(True), model_options.reasoning(level):
+                return await model.complete([Message.user("hi")])
+        finally:
+            progress.reset_sink(token)
+
+    asyncio.run(ask("medium"))
+    asyncio.run(ask("max"))
+    assert sent == ["medium", "high", "xhigh"]  # medium -> high once; afterwards max goes straight to xhigh
+    assert model_options.closest("off", ["low", "high"]) == "low"
+
+
+def test_subagents_run_in_parallel_and_only_look():
+    from corewishlib.ai import Message
+    from corewishlib.ai.types import END_TURN, ChatResponse, Usage
+
+    from secondme.application.brain.subagents import subagent_tool
+
+    running, peak = [0], [0]
+
+    class SlowModel:
+        async def complete(self, messages, tools=(), system=None):
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+            await asyncio.sleep(0.05)
+            running[0] -= 1
+            return ChatResponse(Message.assistant(f"report on {messages[0].content}"), END_TURN, Usage(0, 0))
+
+    events = []
+    tool = subagent_tool(FakeModels(SlowModel()), lambda: [])
+    schema = tool.to_openai()["function"]["parameters"]["properties"]["tasks"]
+    assert schema["type"] == "array"
+
+    async def go():
+        token = progress.set_sink(events.append)
+        try:
+            return await tool.func(tasks=["find the auth code", "check the latest FastAPI release", " "])
+        finally:
+            progress.reset_sink(token)
+
+    report = asyncio.run(go())
+    assert peak[0] == 2  # both worked at the same time
+    assert "## Sub-agent 1: find the auth code\nreport on find the auth code" in report
+    assert "Sub-agent 2: check the latest FastAPI release" in report
+    assert [e["kind"] for e in events].count("tool_start") == 2
+
+
+def test_coding_chat_has_delete_rename_and_subagents_but_plan_mode_cannot_change():
+    model = RecordingModel()
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(model), None, FakeActivity(), EditorBridge())
+    chat(assistant, message="clean up")
+    chat(assistant, message="plan it", mode="plan")
+    normal, plan = set(model.calls[0]["tools"]), set(model.calls[1]["tools"])
+    assert {"delete_file", "rename_file", "run_subagents"} <= normal
+    assert "run_subagents" in plan and not plan & {"delete_file", "rename_file", "edit_file"}
+
+
+def test_brain_chat_can_run_subagents(client):
+    runtime = client.app.state.container.runtime
+    names = {t.name for t in runtime.build_tools()}
+    assert "run_subagents" in names
+    assert "run_subagents" not in {t.name for t in runtime.build_tools(orchestration=False)}  # skills, teams, helpers
+
+
+def test_a_message_sent_while_working_joins_the_running_task():
+    from corewishlib.ai import Message
+    from corewishlib.ai.types import END_TURN, ChatResponse, Usage
+    from corewishlib.exceptions import ConflictException
+
+    seen = []
+
+    class Model:
+        async def complete(self, messages, tools=(), system=None):
+            seen.append([m.content for m in messages])
+            if len(seen) == 1:  # the user types while the first step runs
+                assistant.add_message("c1", "also add a test")
+            return ChatResponse(Message.assistant(f"answer {len(seen)}"), END_TURN, Usage(0, 0))
+
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(Model()), None, FakeActivity(), EditorBridge())
+    result = chat(assistant, message="fix the bug", conversation_id="c1")
+    assert len(seen) == 2 and "also add a test" in seen[1][-1]  # it carried on with the new message
+    assert result["answer"] == "answer 2"
+    with use_scope(OWNER), pytest.raises(ConflictException):  # not working any more: send it normally
+        assistant.add_message("c1", "late")
+
+
+def test_background_command_tools_exist_and_plan_mode_cannot_start_them():
+    model = RecordingModel()
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(model), None, FakeActivity(), EditorBridge())
+    chat(assistant, message="build the image")
+    chat(assistant, message="plan", mode="plan")
+    assert {"run_command", "command_output", "stop_command"} <= set(model.calls[0]["tools"])
+    assert not {"run_command", "stop_command"} & set(model.calls[1]["tools"])
+
+
+def test_chats_are_saved_and_can_be_opened_and_continued(tmp_path):
+    from secondme.infrastructure.services.code_chat_store import FileCodeChatStore
+
+    store = FileCodeChatStore(tmp_path)
+    model = ScriptedChatModel([
+        ToolCall(id="1", name="edit_file", arguments={"path": "app.py", "old_text": "hi", "new_text": "hello"}),
+        ToolCall(id="2", name="run_command", arguments={"command": "pytest"}),
+        "Changed app.py, tests pass.",
+        "Yes, app.py says hello now.",
+    ])
+    bridge = EditorBridge()
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(model), None, FakeActivity(), bridge, chats=store)
+    image = {"media_type": "image/png", "data": "aGVsbG8="}
+
+    def sink(event):
+        if event["kind"] == "editor_tool":
+            result = "exit 0\n3 passed" if event["tool"] == "run_command" else "edited app.py"
+            asyncio.get_running_loop().call_soon(bridge.answer, event["id"], result, False)
+
+    async def go(**kwargs):
+        token = progress.set_sink(sink)
+        try:
+            return await assistant.chat(**kwargs)
+        finally:
+            progress.reset_sink(token)
+
+    with use_scope(OWNER):
+        first = asyncio.run(go(message="say hello in app.py", images=[image]))
+        chat_id = first["conversation_id"]
+        saved = store.list()
+        assert saved[0]["id"] == chat_id and saved[0]["title"] == "say hello in app.py"
+        assert "aGVsbG8=" not in json.dumps(store.get(chat_id))  # pictures are not saved
+
+        opened = assistant.open_chat(chat_id)
+        kinds = [item["type"] for item in opened["items"]]
+        assert kinds == ["user", "diff", "command", "answer"]
+        assert opened["items"][0]["text"].endswith("[1 image(s)]")
+        assert opened["items"][1]["lines"] == [["-", "hi"], ["+", "hello"]]
+        assert opened["items"][2] == {"type": "command", "command": "pytest", "output": "3 passed", "code": 0}
+
+        restarted = CodeAssistant(FakeRuntime(), FakeModels(model), None, FakeActivity(), bridge, chats=store)
+        assistant = restarted  # the go() helper uses it: the chat continues after a restart
+        asyncio.run(go(message="does it say hello?", conversation_id=chat_id))
+        items = [i["type"] for i in restarted.open_chat(chat_id)["items"]]
+        assert items == ["user", "diff", "command", "answer", "user", "answer"]  # the old turns were kept
+
+        assert restarted.delete_chat(chat_id) == {"id": chat_id} and store.list() == []
+        with pytest.raises(NotFoundException):
+            restarted.open_chat(chat_id)
+
+
+def test_chat_store_is_per_user_and_refuses_bad_ids(tmp_path):
+    from secondme.infrastructure.services.code_chat_store import FileCodeChatStore
+
+    store = FileCodeChatStore(tmp_path)
+    with use_scope(OWNER):
+        store.save({"id": "c1", "title": "mine", "messages": []})
+        assert store.get("../../c1") is None and not store.delete("..")
+        with pytest.raises(ValueError):
+            store.save({"id": "../x", "messages": []})
+    with use_scope(Scope(user_id="u2", workspace_id="w1", role="owner")):
+        assert store.list() == [] and store.get("c1") is None
+
+
+def test_history_endpoints(client):
+    assert client.get(f"{API}/code/conversations").status_code == 200
+    assert client.get(f"{API}/code/conversations/nope").status_code == 404
+    assert client.delete(f"{API}/code/conversations/nope").status_code == 404
+    bad = client.post(f"{API}/code/chat", json={"message": "hi", "conversation_id": "../x"})
+    assert bad.status_code == 422

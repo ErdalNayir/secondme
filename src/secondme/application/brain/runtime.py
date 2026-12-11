@@ -42,7 +42,8 @@ RemoteWorkers = Callable[[AgentProfile, str, str, str], Awaitable[WorkerResult]]
 # Team members working on a project folder: their extra instructions and step budget.
 PROJECT_MAX_STEPS = 40
 PROJECT_RULES = """Project folder: {folder}
-You can read and change this folder with list_files, read_file, write_file, edit_file and search_files.
+You can read and change this folder with list_files, read_file, write_file, edit_file, search_files,
+delete_file and rename_file.
 - If your role produces code, configuration or docs, WRITE them into the folder with write_file (complete file
   content, no placeholders) or edit_file. Describing code in your answer does not create it.
 - run_python works in a different folder: never use it to create project files.
@@ -50,7 +51,9 @@ You can read and change this folder with list_files, read_file, write_file, edit
 - End with a short list of the files you wrote or changed."""
 
 # Tools that start other agents: never given to skills or team members (no recursion).
-ORCHESTRATION_TOOLS = {"run_skill", "run_team", "run_agent_background", "find_skills"}
+ORCHESTRATION_TOOLS = {"run_skill", "run_team", "run_agent_background", "find_skills", "run_subagents"}
+# What the brain's parallel sub-agents may use: looking things up only.
+SUBAGENT_TOOLS = ["search_knowledge", "read_url", "web_search", "recall", "list_skills", "list_teams"]
 
 BRAIN_PROMPT = """You are SecondMe — the user's second brain. You remember every tool, library,
 article and note the user saved, their skills (reusable procedures) and their agent teams.
@@ -60,6 +63,8 @@ How to work:
 - When the user sends URLs, save them with save_url (one call per URL) and say what you saved.
 - When a request matches one of the user's skills, run it with run_skill instead of improvising.
 - For big multi-step jobs, run a matching team with run_team.
+- When a question needs several independent look-ups (research a few topics, compare options, check what's new in
+  several libraries), use run_subagents: they search in parallel and report back, then you combine their reports.
 - Use recall for the user's past decisions/preferences, and remember when they tell you something worth keeping.
 - If nothing in the knowledge base fits, use web_search, read the best results with read_url, and
   save_url the tools/libraries worth keeping (remember important facts) - then answer.
@@ -379,8 +384,11 @@ class BrainRuntime:
                                         "risk": [f["message"] for f in c.risk_flags if f["level"] == "high"]} for c in found],
                     "note": "Not installed. The user approves or rejects them in Skills > Discover."}
 
+        from secondme.application.brain.subagents import subagent_tool
+
+        run_subagents = subagent_tool(runtime._models, lambda: runtime.build_tools(SUBAGENT_TOOLS, orchestration=False))
         catalog = [search_knowledge, save_url, save_note, read_url, web_search, image_search, recall_forgotten, remember, recall,
-                   list_skills, find_skills, list_teams, run_skill, run_team, run_agent_background]
+                   list_skills, find_skills, list_teams, run_skill, run_team, run_agent_background, run_subagents]
         if runtime.connectors is not None:
             from secondme.application.connectors.tools import connector_tools
 

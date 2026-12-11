@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     # Where a team writes its files when no project folder is given (one subfolder per team).
     # Empty = "SecondMe Projects" in your user folder. Not used on a shared server.
     PROJECTS_DIR: str = ""
+    # VS Code coding chat: compact (summarize) the conversation above about this many tokens
+    CODE_COMPACT_TOKENS: int = 60000
 
     @property
     def code_runner_enabled(self) -> bool:

@@ -35,7 +35,8 @@ MAX_FILES = 20000
 
 CODER_RULES = """You are a coding worker inside SecondMe. You work ONLY inside the project folder through your tools.
 - Look before you change: list_files and read_file the relevant files first.
-- Make focused, complete changes: write_file for new files, edit_file for precise edits to existing ones.
+- Make focused, complete changes: write_file for new files, edit_file for precise edits to existing ones,
+  delete_file / rename_file to remove or move files.
 - Follow the project's existing conventions and the memory briefing you were given.
 - When finished, reply with a short summary: what you changed (file by file) and anything left to do."""
 
@@ -334,7 +335,42 @@ def coder_tools(folder: Path, allow_commands: bool = False, timeout: int = 180) 
                     continue
         return hits
 
-    tools = [list_files, read_file, write_file, edit_file, search_files]
+    @tool
+    def delete_file(path: str) -> str:
+        """Delete a file or folder of the project.
+
+        Args:
+            path: File or folder path relative to the project root.
+        """
+        target = inside(path)
+        if target == root:
+            raise ToolError("Refusing to delete the project folder itself")
+        if not target.exists():
+            raise ToolError(f"No such file or folder: {path}")
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        return f"deleted {path}"
+
+    @tool
+    def rename_file(path: str, new_path: str) -> str:
+        """Rename or move a file or folder inside the project.
+
+        Args:
+            path: Current path relative to the project root.
+            new_path: New path relative to the project root (folders are created).
+        """
+        source, target = inside(path), inside(new_path)
+        if source == root or not source.exists():
+            raise ToolError(f"No such file or folder: {path}")
+        if target.exists():
+            raise ToolError(f"{new_path} already exists")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(target)
+        return f"moved {path} -> {new_path}"
+
+    tools = [list_files, read_file, write_file, edit_file, search_files, delete_file, rename_file]
     if allow_commands:
         @tool
         async def run_command(command: str) -> str:

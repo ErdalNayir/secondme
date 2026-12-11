@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import platform
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from loguru import logger
@@ -99,17 +101,24 @@ def run_task(api, task: dict, roots: list[Path]) -> dict:
     return {"ok": result.ok, "output": result.output, "files": result.files, "label": result.label}
 
 
-def run(api, name: str, roots: list[Path], once: bool = False) -> int:
+def run(api, name: str, roots: list[Path], once: bool = False, stop: threading.Event | None = None,
+        on_online: Callable[[dict], None] | None = None) -> int:
+    """Serve tasks until Ctrl+C, or until *stop* is set (the desktop app's background runner)."""
     runner = api.post("/runners/register", {"name": name, "platform": f"{platform.system()} {platform.release()}"})
     print(f"Runner '{runner['name']}' online. Allowed folders: {', '.join(str(r) for r in roots)}. Ctrl+C to stop.")
-    while True:
+    if on_online is not None:
+        on_online(runner)
+    while not (stop is not None and stop.is_set()):
         try:
             task = api.get(f"/runners/{runner['id']}/next", wait=20)
         except KeyboardInterrupt:
             return 0
         except Exception as exc:
             logger.warning(f"Server unreachable ({exc}); retrying in 5s")
-            time.sleep(5)
+            if stop is not None:
+                stop.wait(5)
+            else:
+                time.sleep(5)
             continue
         if task:
             print(f"→ {task['title']}  [{task.get('workdir')}]")
@@ -121,3 +130,4 @@ def run(api, name: str, roots: list[Path], once: bool = False) -> int:
             print(f"  {'done' if result['ok'] else 'failed'} · {len(result.get('files') or [])} file(s) changed")
         if once:
             return 0
+    return 0

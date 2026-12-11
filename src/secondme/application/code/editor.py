@@ -17,6 +17,9 @@ from corewishlib.exceptions import NotFoundException
 from secondme.application.common import progress
 from secondme.application.common.scope import current_scope
 
+# Tools that change the project: taken away in plan mode.
+CHANGING_TOOLS = {"edit_file", "write_file", "delete_file", "rename_file", "run_command", "stop_command"}
+
 
 def _owner() -> str:
     scope = current_scope()
@@ -109,14 +112,54 @@ def editor_tools(bridge: EditorBridge) -> list:
         return await bridge.call("write_file", {"path": path, "content": content})
 
     @tool
-    async def run_command(command: str) -> str:
-        """Run a shell command in the project root (tests, builds, git status) and return its output.
-        The user approves it first.
+    async def delete_file(path: str) -> str:
+        """Delete a file or folder of the project (it goes to the recycle bin). The user approves it first.
 
         Args:
-            command: The command line, e.g. "pytest -q" or "npm test".
+            path: Path relative to the project root.
         """
-        return await bridge.call("run_command", {"command": command})
+        return await bridge.call("delete_file", {"path": path})
+
+    @tool
+    async def rename_file(path: str, new_path: str) -> str:
+        """Rename or move a file or folder inside the project (open editors follow it). The user approves it first.
+
+        Args:
+            path: Current path relative to the project root.
+            new_path: New path relative to the project root (folders are created).
+        """
+        return await bridge.call("rename_file", {"path": path, "new_path": new_path})
+
+    @tool
+    async def run_command(command: str, background: bool = False) -> str:
+        """Run a shell command in the project root (tests, builds, git, docker) and return its output.
+        The user approves it first. Long jobs (docker build / push, big builds, servers): background=true returns
+        a job id at once; check it with command_output and keep working meanwhile.
+
+        Args:
+            command: The command line, e.g. "pytest -q" or "docker build -t app ."
+            background: Run it in the background and return a job id instead of waiting.
+        """
+        return await bridge.call("run_command", {"command": command, "background": background})
+
+    @tool
+    async def command_output(job_id: str, wait_seconds: int = 0) -> str:
+        """The output so far of a background command, and whether it finished (with its exit code).
+
+        Args:
+            job_id: The id run_command returned.
+            wait_seconds: Wait up to this many seconds (max 120) for it to finish before answering.
+        """
+        return await bridge.call("command_output", {"job_id": job_id, "wait_seconds": max(0, min(wait_seconds, 120))})
+
+    @tool
+    async def stop_command(job_id: str) -> str:
+        """Stop a background command.
+
+        Args:
+            job_id: The id run_command returned.
+        """
+        return await bridge.call("stop_command", {"job_id": job_id})
 
     @tool
     async def get_diagnostics(path: str = "") -> str:
@@ -127,4 +170,5 @@ def editor_tools(bridge: EditorBridge) -> list:
         """
         return await bridge.call("get_diagnostics", {"path": path})
 
-    return [list_files, read_file, search, edit_file, write_file, run_command, get_diagnostics]
+    return [list_files, read_file, search, edit_file, write_file, delete_file, rename_file, run_command, command_output,
+            stop_command, get_diagnostics]
