@@ -24,6 +24,49 @@ import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
+
+APP_ICON = Path(__file__).parent / "web" / "static" / "brand" / "app.ico"
+
+
+def _windows_app_id() -> None:
+    """Windows: SecondMe is its own app in the taskbar (its own icon and group), not python.exe."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SecondMe.Desktop")
+        except Exception:
+            pass
+
+
+def _windows_window_icon(title: str) -> None:
+    """Windows: put SecondMe's icon on its window (title bar and taskbar); pywebview uses python.exe's."""
+    if sys.platform != "win32" or not APP_ICON.exists():
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                                      wintypes.UINT]
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        hwnd = user32.FindWindowW(None, title)
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not hwnd or pid.value != os.getpid():  # only our own window
+            return
+        wm_seticon, image_icon, load_from_file = 0x0080, 1, 0x0010
+        for which, metric in ((1, 11), (0, 49)):  # ICON_BIG at SM_CXICON, ICON_SMALL at SM_CXSMICON
+            size = user32.GetSystemMetrics(metric)
+            icon = user32.LoadImageW(None, str(APP_ICON), image_icon, size, size, load_from_file)
+            if icon:
+                user32.SendMessageW(hwnd, wm_seticon, which, icon)
+    except Exception:
+        pass
 
 
 def _ensure_std_streams() -> None:
@@ -151,10 +194,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             import webview
 
+            _windows_app_id()
             # text_select: pywebview disables text selection by default — users must be able to copy answers
-            webview.create_window("SecondMe", url, width=1320, height=860, min_size=(820, 560), text_select=True)
-            # Keep the window's browser cache with the rest of SecondMe's data.
-            webview.start(private_mode=False, storage_path=str(settings.home_dir / "webview"))
+            window = webview.create_window("SecondMe", url, width=1320, height=860, min_size=(820, 560), text_select=True)
+            window.events.shown += lambda: _windows_window_icon("SecondMe")
+            # Keep the window's browser cache with the rest of SecondMe's data. icon: Linux (GTK / Qt).
+            webview.start(private_mode=False, storage_path=str(settings.home_dir / "webview"), icon=str(APP_ICON))
         except Exception as exc:  # no native webview backend on this system
             print(f"Native window unavailable ({exc}); opening the browser instead.", file=sys.stderr)
             use_browser = True

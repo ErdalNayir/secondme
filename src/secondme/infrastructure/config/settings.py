@@ -91,6 +91,7 @@ class Settings(BaseSettings):
     PROJECTS_DIR: str = ""
     # VS Code coding chat: compact (summarize) the conversation above about this many tokens
     CODE_COMPACT_TOKENS: int = 60000
+    CODE_MAX_STEPS: int = 150  # tool steps the VS Code agent may take for one message before it reports back
 
     @property
     def code_runner_enabled(self) -> bool:

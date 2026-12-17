@@ -608,3 +608,15 @@ button:disabled {
   margin-top: 4px;
   font-size: 0.85em;
 }
+
+.card.picture {
+  padding: 6px;
+}
+
+.card.picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 4px;
+  margin-bottom: 4px;
+}

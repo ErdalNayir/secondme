@@ -9,16 +9,19 @@ So the files never leave the person's computer, also when SecondMe runs on a sha
 from __future__ import annotations
 
 import asyncio
+import base64
 from uuid import uuid4
 
 from corewishlib.ai import ToolError, tool
 from corewishlib.exceptions import NotFoundException
 
 from secondme.application.common import progress
+from secondme.application.common.interfaces import IImageGenerator
+from secondme.application.common.model_options import image_type
 from secondme.application.common.scope import current_scope
 
 # Tools that change the project: taken away in plan mode.
-CHANGING_TOOLS = {"edit_file", "write_file", "delete_file", "rename_file", "run_command", "stop_command"}
+CHANGING_TOOLS = {"edit_file", "write_file", "delete_file", "rename_file", "run_command", "stop_command", "create_image"}
 
 
 def _owner() -> str:
@@ -172,3 +175,34 @@ def editor_tools(bridge: EditorBridge) -> list:
 
     return [list_files, read_file, search, edit_file, write_file, delete_file, rename_file, run_command, command_output,
             stop_command, get_diagnostics]
+
+
+def image_tool(bridge: EditorBridge, images: IImageGenerator | None):
+    """create_image: the server's image model draws the picture, the editor shows it and saves it in the project."""
+
+    @tool
+    async def create_image(prompt: str, path: str, size: str = "1024x1024") -> str:
+        """Create a new picture (logo, icon, illustration, placeholder or background image) and save it in the
+        project. The user sees it in the chat and may reject it.
+
+        Args:
+            prompt: A detailed description: subject, style, colours, composition, text to show (if any).
+            path: Where to save it, relative to the project root, e.g. "assets/logo.png" (the extension of the
+                picture's real type is used).
+            size: "1024x1024" (square), "1536x1024" (landscape) or "1024x1536" (portrait).
+        """
+        if images is None or not images.available():
+            raise ToolError("No image model is set: the user can choose one in SecondMe > Settings > Image model")
+        progress.emit("tool_start", path, tool="create_image")  # drawing takes a while: show it
+        try:
+            data = await images.generate(prompt, size)
+        except RuntimeError as exc:
+            progress.emit("tool_done", str(exc), tool="create_image", ok=False)
+            raise ToolError(str(exc)) from exc
+        progress.emit("tool_done", "", tool="create_image", ok=True)
+        media_type, extension = image_type(data)
+        stem = path.rsplit(".", 1)[0] if "." in path.rsplit("/", 1)[-1] else path
+        return await bridge.call("save_image", {"path": stem + extension, "media_type": media_type, "prompt": prompt,
+                                                "data": base64.b64encode(data).decode()})
+
+    return create_image

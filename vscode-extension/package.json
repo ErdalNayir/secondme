@@ -2,7 +2,7 @@
   "name": "secondme-code",
   "displayName": "SecondMe Code",
   "description": "A coding assistant powered by your SecondMe: it reads, edits and tests your project, using your memory and saved knowledge.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "secondme",
   "license": "UNLICENSED",
   "engines": {

@@ -558,6 +558,7 @@ const STEP_NAMES = {
   onedrive_search: "Searching OneDrive", places_search: "Searching Google Maps", weather: "Checking the weather",
   watch_create: "Creating an alert", run_team: "Starting a team in the background", run_agent_background: "Starting an agent in the background",
   run_skill: "Running a skill", find_skills: "Looking for skills on GitHub", run_subagents: "Running sub-agents in parallel",
+  create_image: "Creating a picture", image_search: "Searching for pictures",
 };
 const stepName = (tool) => STEP_NAMES[tool] || (tool.includes("__") ? `Using ${tool.replace("__", " › ")}` : tool.replace(/_/g, " "));
 /** Fold one live event into the pending answer's step list. */
@@ -1710,7 +1711,7 @@ pages.settings = async () => {
           <label class="chk"><input type="checkbox" name="verify_answers" ${s.verify_answers !== false ? "checked" : ""}>
             Double-check answers before showing them (links, facts vs tool results, whether the task was really done)</label>
           <div class="row end"><button class="btn primary" type="submit">Save defaults</button></div></div></form>
-        <form class="card" id="sf2"><div class="card-head"><h2>Web search & meaning-based search</h2></div><div class="card-body stack">
+        <form class="card" id="sf2"><div class="card-head"><h2>Web search, meaning-based search & pictures</h2></div><div class="card-body stack">
           ${field("Web search", `<select name="search_provider">${[["", "Default (DuckDuckGo locally, off on a server)"], ["duckduckgo", "DuckDuckGo (no key)"],
             ["searxng", "SearXNG (self-hosted, private)"], ["tavily", "Tavily (API key)"], ["brave", "Brave Search (API key)"]].map(([v, l]) =>
             `<option value="${v}" ${s.search_provider === v ? "selected" : ""}>${l}</option>`).join("")}</select>`, "Lets the brain find new tools and save them for you.")}
@@ -1722,6 +1723,10 @@ pages.settings = async () => {
               <button type="button" class="btn sm" id="find-models" title="Ask the provider which models it serves">${icon("search", "sm")}Find models</button></div>
             <datalist id="emb-models"></datalist></div><div id="models-found" class="small muted"></div>`,
             "OpenAI-compatible provider (OpenAI, vLLM, Ollama). Finds things by meaning, not just keywords.")}
+          ${field("Image model", `<div class="grid g2"><select name="image_provider_id"><option value="">Off (no pictures)</option>${s.providers.filter((p) => p.type === "openai").map((p) =>
+            `<option value="${p.id}" ${p.id === s.image_provider_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+            <input name="image_model" value="${esc(s.image_model)}" placeholder="gpt-image-1 · dall-e-3 · flux"></div>`,
+            "OpenAI-compatible provider with an image model. The brain and the VS Code chat can then create pictures.")}
           ${field("Google API keys", `<div class="grid g2">
               <input name="google_api_key" type="password" autocomplete="off" placeholder="${s.google_api_key_set ? "•••• saved — YouTube" : "API key — YouTube search"}">
               <input name="google_maps_api_key" type="password" autocomplete="off" placeholder="${s.google_maps_api_key_set ? "•••• saved — Maps" : "Maps key — Places & Weather (optional)"}"></div>`,
@@ -1823,7 +1828,8 @@ pages.settings = async () => {
     const f = e.target;
     busy(e.submitter, async () => {
       const body = { search_provider: f.search_provider.value, search_url: f.search_url.value.trim(),
-        embedding_provider_id: f.embedding_provider_id.value, embedding_model: f.embedding_model.value.trim() };
+        embedding_provider_id: f.embedding_provider_id.value, embedding_model: f.embedding_model.value.trim(),
+        image_provider_id: f.image_provider_id.value, image_model: f.image_model.value.trim() };
       if (f.search_api_key.value) body.search_api_key = f.search_api_key.value;
       if (f.google_api_key.value) body.google_api_key = f.google_api_key.value.trim();
       if (f.google_maps_api_key.value) body.google_maps_api_key = f.google_maps_api_key.value.trim();

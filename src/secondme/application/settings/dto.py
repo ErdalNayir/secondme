@@ -9,6 +9,8 @@ class SettingsDTO(BaseModel):
     ai_max_iterations: int | None = Field(default=None, ge=1, le=30)
     embedding_provider_id: str | None = None
     embedding_model: str | None = None
+    image_provider_id: str | None = None  # OpenAI-compatible provider that creates pictures
+    image_model: str | None = None  # e.g. gpt-image-1, dall-e-3, flux
     search_provider: str | None = None  # duckduckgo | searxng | tavily | brave | "" (off)
     search_url: str | None = None  # SearXNG base URL
     search_api_key: str | None = None  # Tavily / Brave key (stored encrypted)

@@ -146,7 +146,7 @@ function welcome() {
 }
 
 function approvalCard(message) {
-  const [yes, no] = { command: ["Run", "Don't run"], delete: ["Delete", "Keep"], rename: ["Rename", "Don't rename"] }[message.kind]
+  const [yes, no] = { command: ["Run", "Don't run"], delete: ["Delete", "Keep"], rename: ["Rename", "Don't rename"], image: ["Save", "Discard"] }[message.kind]
     || ["Accept", "Reject"];
   const card = document.createElement("div");
   card.className = "approval";
@@ -175,6 +175,14 @@ function diffCard(message) {
   card.innerHTML = `<summary><span class="kind">${esc(message.kind || (message.isNew ? "Created" : "Edited"))}</span><span class="path">${esc(message.path)}</span><span class="dim">${esc(message.stat)}</span></summary><div class="code">${lines}</div>`;
   currentBot().steps.appendChild(card);
   scrollDown();
+}
+
+function imageCard(message) {
+  const card = document.createElement("div");
+  card.className = "card picture";
+  card.innerHTML = `<img src="data:${esc(message.media_type || "image/png")};base64,${esc(message.data)}" alt=""><div class="dim">${esc(message.path)}</div>`;
+  currentBot().steps.appendChild(card);
+  card.querySelector("img").onload = scrollDown;
 }
 
 function commandCard(message) {
@@ -315,6 +323,8 @@ window.addEventListener("message", ({ data: message }) => {
     diffCard(message);
   } else if (message.type === "command") {
     commandCard(message);
+  } else if (message.type === "image") {
+    imageCard(message);
   } else if (message.type === "job") {
     jobCard(message);
   } else if (message.type === "token") {

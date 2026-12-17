@@ -60,3 +60,20 @@ def attach_images(message: Message, images: list[dict]) -> Message:
 
 def images_of(message: Message) -> list[dict]:
     return message.provider_data.get("images") or [] if message.role == "user" else []
+
+
+def image_type(data: bytes) -> tuple[str, str]:
+    """(media type, file extension) of a picture, from its first bytes."""
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg", ".jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    if data.startswith(b"GIF8"):
+        return "image/gif", ".gif"
+    return "image/png", ".png"
+
+
+def image_file_name(prompt: str, data: bytes) -> str:
+    """A file name for a created picture, e.g. "image_red_fox_in_snow.png"."""
+    name = re.sub(r"[^a-z0-9]+", "_", prompt.lower()).strip("_")[:40] or "picture"
+    return f"image_{name}{image_type(data)[1]}"

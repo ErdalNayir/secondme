@@ -88,6 +88,7 @@ from secondme.infrastructure.services.background import BackgroundService
 from secondme.infrastructure.services.code_chat_store import FileCodeChatStore
 from secondme.infrastructure.services.embedder import OpenAICompatibleEmbedder
 from secondme.infrastructure.services.host_runner import HostRunner
+from secondme.infrastructure.services.image_generator import OpenAICompatibleImageGenerator
 from secondme.infrastructure.services.integrations import IntegrationService
 from secondme.infrastructure.services.job_queue import make_queue
 from secondme.infrastructure.services.location import LocationService
@@ -159,8 +160,11 @@ class ServiceContainer:
         self.editor_bridge = EditorBridge()
         # the desktop app runs a shared server's worker agents on this computer (no `secondme-client runner`)
         self.host_runner = HostRunner(settings.home_dir, settings.PORT, is_server=settings.is_server)
+        self.images = OpenAICompatibleImageGenerator(self.settings_store)  # create_image (brain + VS Code)
+        self.runtime.images = self.images
         self.code_assistant = CodeAssistant(self.runtime, self.models, self.memory, self.activity, self.editor_bridge,
-                                            compact_at=settings.CODE_COMPACT_TOKENS,
+                                            compact_at=settings.CODE_COMPACT_TOKENS, max_steps=settings.CODE_MAX_STEPS,
+                                            images=self.images,
                                             chats=FileCodeChatStore(settings.home_dir))  # session history
         self.web_search = WebSearch(self.settings_store, default_provider="" if settings.is_server else "duckduckgo")
         self.discovery = SkillDiscovery(GitHubSkillSource(settings.GITHUB_TOKEN, self.fetcher), self.skill_candidates,

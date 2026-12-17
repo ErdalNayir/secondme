@@ -403,3 +403,121 @@ def test_history_endpoints(client):
     assert client.delete(f"{API}/code/conversations/nope").status_code == 404
     bad = client.post(f"{API}/code/chat", json={"message": "hi", "conversation_id": "../x"})
     assert bad.status_code == 422
+
+
+def test_out_of_steps_reports_progress_instead_of_no_answer():
+    from corewishlib.ai import Message
+    from corewishlib.ai.types import END_TURN, TOOL_USE, ChatResponse, Usage
+
+    class Busy:  # keeps reading files until it is asked for a report
+        async def complete(self, messages, tools=(), system=None):
+            if "(Step limit reached)" in (messages[-1].content or ""):
+                return ChatResponse(Message.assistant("Read app.py so far; next: fix the bug."), END_TURN, Usage(0, 0))
+            call = ToolCall(id=f"r{len(messages)}", name="read_file", arguments={"path": "app.py"})
+            return ChatResponse(Message.assistant("", tool_calls=[call]), TOOL_USE, Usage(0, 0))
+
+    bridge = EditorBridge()
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(Busy()), None, FakeActivity(), bridge, max_steps=3)
+    assistant._models.max_iterations = 1
+    result, calls = run_with_editor(assistant, bridge, "fix the bug", {"read_file": ("print('hi')", False)})
+    assert result["answer"] == "Read app.py so far; next: fix the bug." and len(calls) == 3
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+
+
+class FakeImages:
+    def __init__(self, data=PNG):
+        self.data, self.prompts = data, []
+
+    def available(self):
+        return True
+
+    async def generate(self, prompt, size="1024x1024"):
+        self.prompts.append((prompt, size))
+        return self.data
+
+
+def test_brain_creates_pictures_and_saves_them_in_the_users_files(client, monkeypatch):
+    runtime = client.app.state.container.runtime
+    monkeypatch.setattr(runtime, "images", FakeImages())
+    monkeypatch.setattr(runtime, "audit", None)
+    create_image = next(t for t in runtime.build_tools(["create_image"]))
+    with use_scope(OWNER):
+        result = asyncio.run(create_image.func(prompt="A red fox in the snow"))
+        picture = result["files"][0]
+        assert picture["kind"] == "image" and picture["name"].startswith("image_a_red_fox_in_the_snow")
+        assert runtime.code_runner.path("w1", "u1", picture["name"]).read_bytes() == PNG
+
+    monkeypatch.setattr(runtime, "images", None)
+    from corewishlib.ai import ToolError
+    with use_scope(OWNER), pytest.raises(ToolError, match="Image model"):
+        asyncio.run(create_image.func(prompt="x"))
+
+
+def test_code_chat_creates_a_picture_and_the_editor_saves_it():
+    model = ScriptedChatModel([
+        ToolCall(id="1", name="create_image", arguments={"prompt": "A minimal fox logo", "path": "assets/logo.jpg"}),
+        "Saved the logo as assets/logo.png.",
+    ])
+    bridge = EditorBridge()
+    images = FakeImages()
+    assistant = CodeAssistant(FakeRuntime(), FakeModels(model), None, FakeActivity(), bridge, images=images)
+    result, calls = run_with_editor(assistant, bridge, "make a logo", {"save_image": ("saved the picture", False)})
+    name, args = calls[0]
+    assert name == "save_image" and args["path"] == "assets/logo.png"  # the real type's extension
+    assert args["media_type"] == "image/png" and images.prompts == [("A minimal fox logo", "1024x1024")]
+    assert result["answer"] == "Saved the logo as assets/logo.png."
+
+    plan = RecordingModel()
+    planner = CodeAssistant(FakeRuntime(), FakeModels(plan), None, FakeActivity(), EditorBridge(), images=images)
+    chat(planner, message="plan a logo", mode="plan")
+    assert "create_image" not in plan.calls[0]["tools"]  # plan mode only looks
+
+
+def test_image_generator_reads_base64_and_retries_without_the_size(monkeypatch):
+    import base64
+    from types import SimpleNamespace as NS
+
+    import httpx
+    import openai
+
+    from secondme.infrastructure.services.image_generator import OpenAICompatibleImageGenerator
+
+    class Store:
+        def get(self):
+            return {"providers": [{"id": "p", "type": "openai", "base_url": "http://x/v1", "api_key": "k"}],
+                    "image_provider_id": "p", "image_model": "flux"}
+
+    sent = []
+
+    async def generate(**params):
+        sent.append(params)
+        if "size" in params:
+            raise openai.BadRequestError("bad size", response=httpx.Response(400, request=httpx.Request("POST", "http://x")),
+                                         body=None)
+        return NS(data=[NS(b64_json=base64.b64encode(PNG).decode(), url=None)])
+
+    generator = OpenAICompatibleImageGenerator(Store())
+    monkeypatch.setattr(generator, "_client", lambda provider: NS(images=NS(generate=generate)))
+    assert generator.available() and asyncio.run(generator.generate("fox", "1536x1024")) == PNG
+    assert sent[0]["size"] == "1536x1024" and "size" not in sent[1]
+
+
+def test_web_search_query_is_written_by_the_model_also_for_the_first_message(client, monkeypatch):
+    runtime = client.app.state.container.runtime
+
+    class Online:
+        is_online = True
+
+        def __init__(self, answer):
+            self.model = ScriptedChatModel([answer])
+
+        def get_model(self, provider_id=None):
+            return self.model
+
+    message = "hi, could you please tell me what the newest features in python 3.14 are? thanks a lot"
+    monkeypatch.setattr(runtime, "_models", Online("python 3.14 new features"))
+    assert asyncio.run(runtime._search_query(message, [])) == "python 3.14 new features"
+    monkeypatch.setattr(runtime, "_models", Online("NONE"))
+    assert asyncio.run(runtime._search_query("thanks!", [])) == ""

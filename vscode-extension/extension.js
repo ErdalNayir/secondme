@@ -379,6 +379,7 @@ class ChatView {
     if (name === "run_command") return this.runCommand(root, args.command || "", run, Boolean(args.background));
     if (name === "command_output") return this.commandOutput(args.job_id, args.wait_seconds || 0);
     if (name === "stop_command") return this.stopJob(args.job_id);
+    if (name === "save_image") return this.saveImage(root, args, run);
     throw new Error(`Unknown tool ${name}`);
   }
 
@@ -429,6 +430,23 @@ class ChatView {
     await applyText(uri, after, isNew);
     this.post({ type: "diff", path: rel, isNew, stat: diffStat(before, after), lines: diffLines(before, after) });
     return `${isNew ? "created" : "edited"} ${rel} (${diffStat(before, after)})`;
+  }
+
+  // A picture SecondMe created: shown in the chat, saved in the project (asks first in "ask" mode).
+  async saveImage(root, args, run) {
+    const rel = String(args.path || "").replace(/\\/g, "/");
+    const uri = inside(root, rel);
+    const existed = await exists(uri);
+    this.post({ type: "image", path: rel, media_type: args.media_type, data: args.data });
+    if (run.mode === "ask") {
+      const decision = await this.ask(existed ? `Replace ${rel} with this picture?` : `Save this picture as ${rel}?`, args.prompt || "", "image");
+      if (!decision.ok || this.run !== run) {
+        throw new Error(`The user rejected this picture.${decision.note ? ` They said: ${decision.note}` : ""}`);
+      }
+    }
+    await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(uri.fsPath)));
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(args.data || "", "base64"));
+    return `${existed ? "replaced" : "saved"} the picture as ${rel}`;
   }
 
   // Deleting asks unless the mode is Auto; it goes to the recycle bin.
@@ -748,12 +766,12 @@ function editorContext() {
 const LABELS = {
   list_files: "Listing", read_file: "Reading", search: "Searching for", edit_file: "Editing",
   write_file: "Writing", delete_file: "Deleting", rename_file: "Renaming", run_command: "Running",
-  command_output: "Checking", stop_command: "Stopping", get_diagnostics: "Checking problems",
+  command_output: "Checking", stop_command: "Stopping", get_diagnostics: "Checking problems", save_image: "Saving picture",
 };
 const LOOKING_TOOLS = new Set(["list_files", "read_file", "search", "get_diagnostics", "command_output"]);
 const SERVER_LABELS = {
   web_search: "Searching the web for", read_url: "Reading", search_knowledge: "Searching your knowledge for",
-  recall: "Recalling", remember: "Remembering", run_subagents: "Starting sub-agents",
+  recall: "Recalling", remember: "Remembering", run_subagents: "Starting sub-agents", create_image: "Creating a picture",
 };
 
 function toolLabel(name, args) {

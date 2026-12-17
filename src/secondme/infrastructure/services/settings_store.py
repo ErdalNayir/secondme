@@ -21,7 +21,8 @@ from secondme.infrastructure.services.tls import TLS_MODES, custom_context, desc
 
 PROVIDER_TYPES = ("anthropic", "openai")
 SCALAR_KEYS = ("default_provider_id", "enrich_provider_id", "ai_max_iterations", "embedding_provider_id",
-               "embedding_model", "search_provider", "search_url", "audit_retention_days", "verify_answers")
+               "embedding_model", "image_provider_id", "image_model", "search_provider", "search_url", "audit_retention_days",
+               "verify_answers")
 
 
 class DbSettingsStore(ISettingsStore):
@@ -45,6 +46,8 @@ class DbSettingsStore(ISettingsStore):
             "ai_max_iterations": int(stored.get("ai_max_iterations") or 8),
             "embedding_provider_id": stored.get("embedding_provider_id") or "",
             "embedding_model": stored.get("embedding_model") or "",
+            "image_provider_id": stored.get("image_provider_id") or "",
+            "image_model": stored.get("image_model") or "",
             "search_provider": stored.get("search_provider") or "",
             "search_url": stored.get("search_url") or "",
             "audit_retention_days": int(stored.get("audit_retention_days") or 3),
@@ -134,7 +137,7 @@ class DbSettingsStore(ISettingsStore):
                 session.delete(row)
             workspace = session.get(WorkspaceModel, workspace_id)
             settings = dict(workspace.settings or {})
-            for key in ("default_provider_id", "enrich_provider_id"):
+            for key in ("default_provider_id", "enrich_provider_id", "image_provider_id"):
                 if settings.get(key) == provider_id:
                     settings[key] = ""
             workspace.settings = settings

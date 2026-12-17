@@ -115,6 +115,18 @@ class IEmbedder(ABC):
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+class IImageGenerator(ABC):
+    """Creates pictures from a text prompt (an OpenAI-compatible image model picked in Settings)."""
+
+    @abstractmethod
+    def available(self) -> bool:
+        """True when an image model is set."""
+
+    @abstractmethod
+    async def generate(self, prompt: str, size: str = "1024x1024") -> bytes:
+        """The picture (PNG / JPEG bytes). Raises RuntimeError with a readable message when it fails."""
+
+
 class IWebSearch(ABC):
     """Web search (DuckDuckGo / SearXNG / Tavily / Brave)."""
 

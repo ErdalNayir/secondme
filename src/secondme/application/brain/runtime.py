@@ -24,6 +24,7 @@ from corewishlib.ai import Agent, AgentResult, Message, Tool, ToolError, tool
 from secondme.application.activity.log import ActivityLog
 from secondme.application.common import progress
 from secondme.application.common.interfaces import IModelProvider, IWebFetcher, IWorkerRunner, WorkerResult
+from secondme.application.common.model_options import image_file_name
 from secondme.application.common.scope import current_scope
 from secondme.application.common.text import slug, tokenize, truncate
 from secondme.application.knowledge.service import KnowledgeService
@@ -88,7 +89,8 @@ How to work:
   repositories -> git_* tools. Do it, don't just describe how.
 - Do exactly what the user asked, in the form they asked for. "Show me N images/photos of X" -> image_search with
   limit=N (the chat displays the pictures; never answer with a list of image links instead). "Show a video" ->
-  youtube_search (shown as players). "Where am I" / "near me" / "here" -> use the user's location given below.
+  youtube_search (shown as players). "Draw / create / generate a picture, logo, illustration" -> create_image
+  (the chat shows it; write a detailed prompt). "Where am I" / "near me" / "here" -> use the user's location given below.
 - Bigger jobs for a team (run_team) run in the background: say they started and that the user gets a notification.
 - No tool for it? Write Python and run it with run_python (data analysis on uploaded Excel/CSV/PDF files, charts,
   calculations, conversions, public APIs). Charts and files you create are shown to the user. If the user will need it
@@ -143,6 +145,7 @@ class BrainRuntime:
         self.workers = workers
         # Set by the container (optional capabilities).
         self.web = None  # IWebSearch
+        self.images = None  # IImageGenerator: create_image
         self.location = None  # ILocationService: where the user is ("near me", weather)
         self.discovery = None  # SkillDiscovery
         self.connectors = None  # ConnectorService (GitHub, Azure DevOps, Google, git)
@@ -366,6 +369,29 @@ class BrainRuntime:
             return images
 
         @tool
+        async def create_image(prompt: str, size: str = "1024x1024") -> dict:
+            """Create a new picture (illustration, logo, icon, photo-like image) from a description. The chat shows
+            it under your answer and it is saved in the user's files. Use image_search instead to find existing
+            pictures on the web.
+
+            Args:
+                prompt: A detailed description: subject, style, colours, composition, text to show (if any).
+                size: "1024x1024" (square), "1536x1024" (landscape) or "1024x1536" (portrait).
+            """
+            if runtime.images is None or not runtime.images.available():
+                raise ToolError("No image model is set: the user can choose one in Settings > Image model")
+            if runtime.code_runner is None:
+                raise ToolError("Saving pictures is not available here")
+            try:
+                data = await runtime.images.generate(prompt, size)
+            except RuntimeError as exc:
+                raise ToolError(str(exc)) from exc
+            scope = current_scope()
+            saved = runtime.code_runner.save(scope.workspace_id, scope.user_id, image_file_name(prompt, data), data)
+            saved["kind"] = "image"
+            return {"files": [saved], "note": "The picture is shown to the user; don't repeat its link."}
+
+        @tool
         async def find_skills(query: str) -> dict:
             """Look for ready-made skills (SKILL.md) on GitHub for a task. Found skills are NOT installed:
             they wait for the user's review in Skills > Discover. Tell the user to review them.
@@ -387,7 +413,8 @@ class BrainRuntime:
         from secondme.application.brain.subagents import subagent_tool
 
         run_subagents = subagent_tool(runtime._models, lambda: runtime.build_tools(SUBAGENT_TOOLS, orchestration=False))
-        catalog = [search_knowledge, save_url, save_note, read_url, web_search, image_search, recall_forgotten, remember, recall,
+        catalog = [search_knowledge, save_url, save_note, read_url, web_search, image_search, create_image,
+                   recall_forgotten, remember, recall,
                    list_skills, find_skills, list_teams, run_skill, run_team, run_agent_background, run_subagents]
         if runtime.connectors is not None:
             from secondme.application.connectors.tools import connector_tools
@@ -722,16 +749,16 @@ class BrainRuntime:
         return header + "\n\n" + "\n\n".join(blocks), sources, ""
 
     async def _search_query(self, message: str, history: list[Message]) -> str:
-        """The web search to run: the question itself, or — for follow-ups — a query written by the model with the
-        conversation's subject; "" when the message needs no search (thanks, ok, greetings)."""
+        """The web search to run, written by the model: short and focused, with the subject of earlier messages for
+        follow-ups; "" when the message needs no search (thanks, ok, greetings). Offline: the message itself."""
         previous = [m.content for m in history if m.role == "user" and isinstance(m.content, str)][-3:]
-        if not previous:
-            return message.strip()[:300]
         if self._models.is_online:
-            prompt = ("Earlier user messages:\n" + "\n".join(f"- {p[:300]}" for p in previous) +
-                      f"\nLatest message: {message[:500]}\n\nWrite ONE web search query (same language) that would answer "
-                      "the latest message, including the subject it refers to. If it needs no web search (thanks, ok, "
-                      "greetings, a confirmation, a request about the user's own files/mail) reply exactly NONE.")
+            earlier = ("Earlier user messages:\n" + "\n".join(f"- {p[:300]}" for p in previous) + "\n") if previous else ""
+            prompt = (f"{earlier}Latest message: {message[:1500]}\n\nWrite ONE short, focused web search query (same "
+                      "language as the message) that would find the answer to the latest message: keep the key terms, "
+                      "names, versions and the subject it refers to; drop filler words and politeness. If it needs no web "
+                      "search (thanks, ok, greetings, a confirmation, a request about the user's own files/mail) reply "
+                      "exactly NONE.")
             try:
                 response = await asyncio.wait_for(self._models.get_model(None).complete(
                     [Message.user(prompt)], system="You write concise web search queries."), timeout=25)
@@ -743,7 +770,7 @@ class BrainRuntime:
             except Exception:
                 pass
         query = message.strip()
-        if len(query.split()) < 6:  # fallback: keep the subject of the previous question
+        if previous and len(query.split()) < 6:  # fallback: keep the subject of the previous question
             query = f"{previous[-1][:200]} {query}"
         return query[:300]
 

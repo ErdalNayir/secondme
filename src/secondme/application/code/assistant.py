@@ -15,14 +15,15 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from corewishlib.ai import Agent, Message
+from corewishlib.ai.agent import MAX_ITERATIONS
 from corewishlib.exceptions import ConflictException, NotFoundException
 
 from secondme.application.activity.log import ActivityLog
-from secondme.application.brain.runtime import PROJECT_MAX_STEPS, BrainRuntime
+from secondme.application.brain.runtime import BrainRuntime
 from secondme.application.brain.subagents import subagent_tool
-from secondme.application.code.editor import CHANGING_TOOLS, EditorBridge, editor_tools
+from secondme.application.code.editor import CHANGING_TOOLS, EditorBridge, editor_tools, image_tool
 from secondme.application.common import model_options, progress
-from secondme.application.common.interfaces import ICodeChatStore, IModelProvider
+from secondme.application.common.interfaces import ICodeChatStore, IImageGenerator, IModelProvider
 from secondme.application.common.llm_wire import message_from_wire, message_to_wire
 from secondme.application.common.scope import current_scope
 from secondme.application.common.text import truncate
@@ -36,6 +37,10 @@ SUBAGENT_TOOLS = ["search_knowledge", "recall", "web_search", "read_url"]
 IMAGE_TOKENS = 1500  # a picture costs about this many tokens of context
 SUMMARY_START = "(Summary of our conversation so far)"
 JOINED_START = "(The user sent this while you were working - take it into account now)"
+STEP_LIMIT_START = "(Step limit reached)"
+STEP_LIMIT_PROMPT = STEP_LIMIT_START + """ You used all the steps for this message. Don't call tools now: tell the user
+what you found and changed so far and what is left to do. They can say "continue" and you go on from there."""
+STOPPED_ANSWER = 'I stopped before finishing (step limit). Say "continue" and I\'ll go on from where I stopped.'
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +57,7 @@ How to work:
   Fix what fails.
 - Long jobs (docker build / push, big builds, deploys): run_command with background=true, keep working, and check
   command_output (wait_seconds to wait for it) before you report the result.
+- Pictures the project needs (logo, icon, illustration, placeholder image): create_image saves one in the project.
 - Keep changes small and in the project's existing style. Don't touch unrelated code.
 - Questions about the code: answer from the files you read and name them (path:line).
 - Questions about libraries, APIs or errors you don't know, or when the user wants current / latest practices:
@@ -76,13 +82,15 @@ SESSION:
 class CodeAssistant:
     def __init__(self, runtime: BrainRuntime, models: IModelProvider, memory: MemoryService,
                  activity: ActivityLog, bridge: EditorBridge, compact_at: int = 60000,
-                 chats: ICodeChatStore | None = None):
+                 chats: ICodeChatStore | None = None, max_steps: int = 150, images: IImageGenerator | None = None):
         self._runtime = runtime
         self._models = models
         self._memory = memory
         self._activity = activity
         self._bridge = bridge
         self._compact_at = compact_at  # estimated tokens of history that trigger a compaction
+        self._images = images  # create_image: pictures for the project (logos, icons...)
+        self._max_steps = max_steps  # tool steps for one message; then it reports where it is
         self._chats = chats  # saved chats (session history); None: kept in memory only
         self._conversations: dict[str, list[Message]] = {}  # the open chats; the rest is loaded from _chats
         self._inbox: dict[str, list[str]] = {}  # running chats -> messages the user sent meanwhile
@@ -105,13 +113,15 @@ class CodeAssistant:
             parts.append(f"The editor right now (open file, selection, errors):\n{context}")
         tools = editor_tools(self._bridge) + self._runtime.build_tools(BRAIN_TOOLS, orchestration=False)
         tools.append(subagent_tool(self._models, self._subagent_tools))
+        if self._images is not None and self._images.available():
+            tools.append(image_tool(self._bridge, self._images))
         if mode == "plan":
             parts.append(PLAN_RULES)
             tools = [t for t in tools if t.name not in CHANGING_TOOLS and t.name != "remember"]
 
         model = _WithInbox(self._models.get_model(None), lambda: self._take(key))
         agent = Agent(model=model, tools=tools, system_prompt="\n\n".join(parts),
-                      max_iterations=max(self._models.max_iterations, PROJECT_MAX_STEPS), name="code")
+                      max_iterations=max(self._models.max_iterations, self._max_steps), name="code")
         user = model_options.attach_images(Message.user(message), images or [])
         progress.emit("thinking", "Working on it")
         self._inbox[key] = []
@@ -123,6 +133,8 @@ class CodeAssistant:
                 while self._inbox.get(key):  # sent just as the work finished: carry on with it
                     result = await agent.run(messages=result.messages)  # the inbox model adds the messages
                     executions += result.tool_executions
+                if result.stop_reason == MAX_ITERATIONS:  # out of steps mid-task: say where it is, not nothing
+                    await self._report_progress(agent, result)
         finally:
             self._inbox.pop(key, None)
 
@@ -133,12 +145,26 @@ class CodeAssistant:
                                     answer=truncate(result.output, 1000))
         return {
             "conversation_id": conversation_id,
-            "answer": result.output or "(no answer)",
+            "answer": result.output or STOPPED_ANSWER,
             "tools_used": tools_used,
             "completed": result.completed,
             "mode": mode,
             "context_tokens": estimate_tokens(result.messages),
         }
+
+    async def _report_progress(self, agent: Agent, result) -> None:
+        """One more model call, asked for a progress report instead of more tools. Its tool calls (if any) are
+        dropped, so the conversation stays valid and "continue" picks up from here."""
+        result.messages.append(Message.user(STEP_LIMIT_PROMPT))
+        try:
+            response = await self._models.get_model(None).complete(result.messages, agent.tools.list(),
+                                                                   agent.system_prompt)
+            text = (response.message.content or "").strip()
+        except Exception:
+            logger.exception("Progress report failed")
+            text = ""
+        result.output = text or STOPPED_ANSWER
+        result.messages.append(Message.assistant(result.output))
 
     def add_message(self, conversation_id: str, message: str) -> dict:
         """A message the user sent while the chat is working: it joins the work at the next step."""
@@ -299,6 +325,8 @@ def history_items(messages: list[Message]) -> list[dict]:
     items = []
     for m in messages:
         if m.role == "user" and not m.tool_call_id:
+            if m.content.startswith(STEP_LIMIT_START):
+                continue
             if m.content.startswith(SUMMARY_START):
                 items.append({"type": "notice", "text": "The earlier part of this chat was compacted into a summary."})
                 continue

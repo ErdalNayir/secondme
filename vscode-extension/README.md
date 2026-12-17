@@ -33,6 +33,7 @@ If you already ran `secondme-client login`, steps 2 and 3 aren't needed: the ser
 - **Images**: paste a screenshot, drop it on the panel, or click **+**. Up to 5 per message, 5 MB each. The model must support images.
 - **Context**: the chat shows the conversation's approximate size. Long chats are compacted automatically, which means the earlier part is replaced by a summary. Type `/compact` to compact the chat yourself.
 - **History**: click the clock icon in the chat's title bar, or type `/history`, to open a past chat with its messages, diffs and commands, then write to continue it. The trash button next to a chat deletes it. Chats are saved in SecondMe, without pasted images.
+- **Pictures**: ask for a logo, icon or illustration and SecondMe draws it and saves it in the project. In Ask mode it shows the picture first and asks before saving. You need an image model set in SecondMe > Settings > Image model.
 - **Web**: SecondMe searches the web and reads pages when it needs to, such as for library docs or error messages.
 
 ## Settings

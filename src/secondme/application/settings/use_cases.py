@@ -25,6 +25,8 @@ def _public(settings: dict, models: IModelProvider) -> dict:
         "ai_max_iterations": settings.get("ai_max_iterations", 8),
         "embedding_provider_id": settings.get("embedding_provider_id", ""),
         "embedding_model": settings.get("embedding_model", ""),
+        "image_provider_id": settings.get("image_provider_id", ""),
+        "image_model": settings.get("image_model", ""),
         "search_provider": settings.get("search_provider", ""),
         "search_url": settings.get("search_url", ""),
         "search_api_key_set": bool(settings.get("search_api_key")),
